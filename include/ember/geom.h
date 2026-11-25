@@ -131,6 +131,62 @@ inline void rbox(Mesh& m, const M34& X, V3 c, V3 h, float e, int mat, int nu = 3
     return c + v3(h.x * sgnpow(cp, e) * sgnpow(cosf(th), e), h.y * sgnpow(sp, e), -h.z * sgnpow(cp, e) * sgnpow(sinf(th), e));
   });
 }
+// --- rounded edges. A rounded rectangle in xz, half extents (a, b) for its sharp core, traced from the
+// +x side turning towards +z (+x, +z, -x, -z): u in [0,1] runs over 4 (na + 1) equal steps, one
+// per side and na per corner, so grid lines fall on the joints between flats and arcs. q is the point on
+// the sharp core, n the outward normal; the outline at radius r is q + n r.
+inline void rrect(float u, int na, float a, float b, V3& q, V3& n) {
+  const int per = na + 1, N = 4 * per;
+  const float f = fminf(fmaxf(u, 0.f), 1.f) * N; const int j = std::min((int)f, N - 1), k = j / per, i = j % per;
+  const float t = f - j;
+  auto cnr = [&](int c) { c &= 3; return v3(c == 0 || c == 3 ? a : -a, 0, c < 2 ? b : -b); };
+  const float th = (i == 0 ? k : k + (i - 1 + t) / na) * 1.5707963f;
+  n = v3(cosf(th), 0, sinf(th));
+  q = i == 0 ? lerp(cnr(k - 1), cnr(k), t) : cnr(k);
+}
+// arc length along that outline (radius r) from u = 0 to u
+inline float rrectLen(float u, int na, float a, float b, float r) {
+  const int per = na + 1, N = 4 * per;
+  const float f = fminf(fmaxf(u, 0.f), 1.f) * N; float s = 0;
+  for (int j = 0; j < N && j < f; j++) {
+    const float t = fminf(f - j, 1.f), k = j / per;
+    s += t * (j % per ? 1.5707963f * r / na : 2 * ((int)k & 1 ? a : b));
+  }
+  return s;
+}
+// does P's (du x dv) point against `out` at (u, v)? (then param must flip it)
+inline bool facesIn(const std::function<V3(float, float)>& P, float u, float v, V3 out) {
+  const float e = 1e-3f; return dot(cross(P(u + e, v) - P(u - e, v), P(u, v + e) - P(u, v - e)), out) < 0;
+}
+// a box with every edge and corner rounded to radius r (a smaller box grown by a sphere), centre c and
+// half extents h; r is held below the smallest half extent
+inline void roundBox(Mesh& m, const M34& X, V3 c, V3 h, float r, int mat, int na = 4) {
+  r = fminf(r, 0.96f * fminf(h.x, fminf(h.y, h.z)));
+  const V3 hi = h - v3(r);
+  const int nv = 3 + 2 * na;
+  auto P = [=](float u, float v) {
+    V3 q, n; rrect(u, na, hi.x, hi.z, q, n);
+    const float f = fminf(fmaxf(v, 0.f), 1.f) * nv; const int j = std::min((int)f, nv - 1); const float t = f - j;
+    if (j == 0) return c + q * t - v3(0, h.y, 0);                                // bottom, from the centre out
+    if (j == nv - 1) return c + q * (1 - t) + v3(0, h.y, 0);                     // top, to the centre
+    if (j == na + 1) return c + q + n * r + v3(0, -hi.y + 2 * hi.y * t, 0);      // the sides
+    const bool lo = j <= na;
+    const float ph = lo ? -1.5707963f + (j - 1 + t) / na * 1.5707963f : (j - na - 2 + t) / na * 1.5707963f;
+    return c + q + n * (r * cosf(ph)) + v3(0, (lo ? -hi.y : hi.y) + r * sinf(ph), 0);
+  };
+  param(m, X, 4 * (na + 1), nv, mat, P, facesIn(P, 0.5f / (4 * (na + 1)), 0.5f, v3(1, 0, 0)));
+}
+// a ring round a rounded rectangle (core half extents a, b, path radius rc, centre c): its cross-section
+// is a rounded rectangle w across (outwards from the path) by hh up, half sizes, corner radius r. rc > w.
+inline void ringSweep(Mesh& m, const M34& X, V3 c, float a, float b, float rc, float w, float hh, float r, int mat, int na = 4) {
+  r = fminf(r, 0.96f * fminf(w, hh));
+  auto P = [=](float u, float v) {
+    V3 q, n, q2, n2; rrect(u, na, a, b, q, n); rrect(v, na, w - r, hh - r, q2, n2);
+    const V3 s = q2 + n2 * r;   // (out, -, up)
+    return c + q + n * (rc + s.x) + v3(0, s.z, 0);
+  };
+  param(m, X, 4 * (na + 1), 4 * (na + 1), mat, P, facesIn(P, 0.5f / (4 * (na + 1)), 0.5f / (4 * (na + 1)), v3(1, 0, 0)));
+}
 // surface of revolution around local y: profile r(v), y(v), piecewise linear; corners that turn by
 // more than CREASE_DEG are hard edges (cylinder rims), gentler ones are smoothed
 inline void revolve(Mesh& m, const M34& X, int nu, const std::vector<float>& rs, const std::vector<float>& ys, int mat) {

@@ -12,7 +12,7 @@ struct Inst { M34 f0, f1, i0, i1; int blas; int flags; float scale; int pad; };
 
 enum MatType { M_DIFFUSE = 0, M_PLASTIC, M_METAL, M_GLASS, M_THIN, M_EMIT, M_NEEDLE, M_FLAME, M_WINDOWLIT, M_VELVET };
 enum Pattern { P_NONE = 0, P_FLOOR, P_WALLPAPER, P_STRIPES, P_DOTS, P_PLAID, P_BRICK, P_BARK, P_NEEDLE, P_RUG,
-               P_WOOD, P_COOKIE, P_CLOCKFACE, P_STARS, P_FROST, P_EMBER, P_COAL, P_SNOWSILL, P_PAPER, P_CHECK, P_GOLDTRIM, P_IMAGE, P_TIN, P_DAPPLE };
+               P_WOOD, P_COOKIE, P_CLOCKFACE, P_STARS, P_FROST, P_EMBER, P_COAL, P_SNOWSILL, P_PAPER, P_CHECK, P_GOLDTRIM, P_IMAGE, P_TIN, P_DAPPLE, P_SIL, P_STAINED, P_CHINA, P_SLATE };
 struct Mat {
   int type, pattern; float rough, ior;
   V3 a; float p0;   // base colour
@@ -39,7 +39,9 @@ struct Params {
   float4* accAlb; // first diffuse albedo + depth
   float4* accNrm; // normal + luminance^2 of A
   float moonGlow; float snow; float fade; float sleigh;
-  // image textures (P_IMAGE materials: Mat.p0 = texture index): sRGB texels, row 0 at the top
+  float envScale;   // the night outside the window (sky, moon, village, snow): 0 in --lights renders without "emit"
+  // image textures (P_IMAGE materials: Mat.p0 = texture index): sRGB texels, row 0 at the top.
+  // P_SIL (a lit window with a figure in it): Mat.p1 = mask atlas texture, Mat.p0 = its square tile
   const uchar4* texData; int nTex; int texOff[16], texW[16], texH[16];
   // visible headlight beam: single scattering in a thin haze inside the spot cone of lights[beamLight]
   int beamLight; float beamSigma;

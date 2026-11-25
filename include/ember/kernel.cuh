@@ -74,6 +74,13 @@ __device__ __forceinline__ void instMats(const Inst& I, float time, M34& F, M34&
   if (I.flags & 1) { float u = P.shutter > 0 ? fminf(fmaxf((time - P.time0) / P.shutter, 0.f), 1.f) : 0.f; F = mlerp(I.f0, I.f1, u); Iv = mlerp(I.i0, I.i1, u); }
   else { F = I.f0; Iv = I.i0; }
 }
+// coverage of the figure in a P_SIL window pane at (u, v): nearest texel of its square tile in the mask
+// atlas (256 texels across a pane a few cm wide; the samples per pixel antialias the edge)
+__device__ __forceinline__ float silMask(int m, float u, float v) {
+  const Mat& M = P.mats[m]; int t = (int)M.p1, H = P.texH[t];   // tiles are H x H, left to right
+  int x = min(H - 1, (int)(fminf(fmaxf(u, 0.f), 1.f) * H)), y = min(H - 1, (int)((1 - fminf(fmaxf(v, 0.f), 1.f)) * H));
+  return P.texData[P.texOff[t] + y * P.texW[t] + (int)M.p0 * H + x].x * (1.0f / 255.0f);
+}
 // traverse one BLAS in object space. mode 0: closest hit; mode 1: shadow (returns transmittance in T)
 template <int MODE>
 __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3& T) {
@@ -93,7 +100,16 @@ __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3&
           int m = B.type == 0 ? P.tris_s[pi].mat : P.sphs[pi].mat;
           const Mat& M = P.mats[m];
           if (M.type == M_FLAME) continue;
-          if (M.type == M_THIN || M.type == M_WINDOWLIT) { T = T * M.b; if (maxc(T) < 0.02f) return true; continue; }
+          // thin glass and lit windows tint the light; so does porcelain (a translucent needle-type sheet,
+          // ior < 0), which lets a lamp inside light the far side of its own wall and the floor around it
+          if (M.type == M_THIN || M.type == M_WINDOWLIT || (M.type == M_NEEDLE && M.ior < 0)) {
+            V3 tr = M.b;
+            if (M.pattern == P_SIL && B.type == 0) {   // a figure in the window blocks the light
+              const TriS& S = P.tris_s[pi]; float w = 1 - u - v;
+              tr = tr * (1 - silMask(m, S.u0 * w + S.u1 * u + S.u2 * v, S.v0 * w + S.v1 * u + S.v2 * v));
+            }
+            T = T * tr; if (maxc(T) < 0.02f) return true; continue;
+          }
           if (B.type == 1 && pi == h.prim) continue;  // the target bulb itself
           T = v3(0); return true;
         }
@@ -152,6 +168,76 @@ __device__ __forceinline__ V3 shadow(Ray r, float time, float tmax, int skipPrim
 struct Surf {
   V3 p, ng, n, po, no, alb, trans, em; float rough, ior; int type, light, prim, inst; bool front, nee; float u, v;
 };
+// a leaded lancet lit from behind (Mat.p0 = height / width, p1 = design 0-1): the glass colour at (u, v),
+// u across, v up from the sill to the apex
+__device__ __noinline__ V3 stainedGlass(const Mat& M, float u, float v) {
+  // a ruby and cobalt border, diamond quarries and a roundel, in units of the half-width
+  const float x = (u - 0.5f) * 2.0f, y = v * M.p0 * 2.0f, yc = M.p0 * 2.0f - 1.7320508f;
+  float dOut = fminf(1 - fabsf(x), y);                       // to the jambs and the sill ...
+  if (y > yc) { const float dx = fabsf(x) + 1, dy = y - yc; dOut = fminf(dOut, 2 - sqrtf(dx * dx + dy * dy)); }  // ... and the arch
+  const float ry = fminf(yc, 1.2f * M.p0 - 0.2f), rr = sqrtf(x * x + (y - ry) * (y - ry));
+  float dl = fminf(dOut, fabsf(dOut - 0.24f));               // distance to the nearest lead came
+  V3 c; unsigned hh;
+  if (dOut < 0.24f) {
+    const float k = y / 0.55f + (y > yc ? 2.0f * x : 0.0f);
+    dl = fminf(dl, fabsf(fract(k + 0.5f) - 0.5f) * 0.55f);
+    c = ((int)floorf(k) & 1) ? v3(0.85f, 0.06f, 0.05f) : v3(0.06f, 0.16f, 0.85f);
+    hh = hcell((int)floorf(k), 7, 1);
+  } else if (rr < 0.55f) {
+    dl = fminf(dl, fminf(fabsf(rr - 0.55f), fabsf(rr - 0.42f)));
+    const int d = (int)(M.p1 * 3.0f);
+    c = rr > 0.42f ? v3(0.95f, 0.62f, 0.12f) : d == 0 ? v3(0.85f, 0.06f, 0.05f) : d == 1 ? v3(0.08f, 0.6f, 0.22f) : v3(0.5f, 0.12f, 0.7f);
+    hh = hcell(rr > 0.42f ? 1 : 2, 9, 2);
+  } else {
+    const float a = (x + 0.55f * y) * 2.0f, b = (x - 0.55f * y) * 2.0f;
+    dl = fminf(dl, fminf(fabsf(fract(a + 0.5f) - 0.5f), fabsf(fract(b + 0.5f) - 0.5f)) * 0.5f);
+    hh = hcell((int)floorf(a), (int)floorf(b), (int)(M.p1 * 97.0f));
+    const float r = h01(hh);
+    c = r < 0.40f ? v3(0.95f, 0.85f, 0.55f) : r < 0.55f ? v3(0.95f, 0.45f, 0.40f) : r < 0.70f ? v3(0.40f, 0.65f, 0.95f)
+      : r < 0.82f ? v3(0.08f, 0.6f, 0.22f) : r < 0.92f ? v3(0.85f, 0.06f, 0.05f) : v3(0.06f, 0.16f, 0.85f);
+  }
+  return c * (dl < 0.045f ? 0.03f : 0.85f + 0.3f * h01(hh ^ 0x9e3779b9u));
+}
+// thickness of the church's slate roof, relative to its mean, at (u, v) metres along the courses and down
+// from the ridge (or apex). Courses of 4.5 mm (9 inches at 1:48) of 5.8 mm slates, each row offset by half a
+// slate. Each slate is a wedge, thicker at its butt, with a little scatter from slate to slate, and a shallow
+// groove between neighbours.
+__device__ float slateThick(float u, float v) {
+  const float rv = v * (1 / 0.0045f), row = floorf(rv), fv = rv - row;
+  const float ru = u * (1 / 0.0058f) + 0.5f * ((int)row & 1), col = floorf(ru), fu = ru - col;
+  const float jit = h01(hcell((int)col, (int)row, 7)) - 0.5f;
+  return 0.75f + 0.5f * fv + 0.15f * jit - 0.35f * smooth(0.08f, 0.0f, fminf(fu, 1 - fu));
+}
+// porcelain: slip-cast and glazed by hand, not machined. A faint height field (two octaves of noise, a few
+// mm across) tilts the shading normal. On the slate roof the china's thickness follows the courses: the
+// light through it (and a little the light back from it) follows the thickness, and its relief bumps the
+// normal too. The slate uv must be in metres; its tangents come from the triangle's uv gradient.
+__device__ __noinline__ void chinaSurf(Surf& s, const M34& F, bool slate) {
+  V3 n = s.n;
+  if (slate) {
+    const Tri T = P.tris[s.prim]; const TriS S = P.tris_s[s.prim];
+    const float du1 = S.u1 - S.u0, dv1 = S.v1 - S.v0, du2 = S.u2 - S.u0, dv2 = S.v2 - S.v0, det = du1 * dv2 - du2 * dv1;
+    const float e = 0.00015f, t = slateThick(s.u, s.v);
+    s.trans = s.trans * __expf(-0.9f * (t - 1)); s.alb = s.alb * (1 + 0.12f * (t - 1));
+    if (fabsf(det) > 1e-14f) {
+      V3 tu = xfV(F, (T.e1 * dv2 - T.e2 * dv1) / det), tv = xfV(F, (T.e2 * du1 - T.e1 * du2) / det);
+      tu = tu - n * dot(tu, n); tv = tv - n * dot(tv, n);
+      const float lu = len(tu), lv = len(tv);
+      if (lu > 1e-6f && lv > 1e-6f) {   // relief 0.3 mm per unit of thickness
+        const float gu = (slateThick(s.u + e, s.v) - slateThick(s.u - e, s.v)) * (0.0003f / (2 * e));
+        const float gv = (slateThick(s.u, s.v + e) - slateThick(s.u, s.v - e)) * (0.0003f / (2 * e));
+        V3 g = tu * (gu / lu) + tv * (gv / lv); const float lg = len(g);
+        if (lg > 0.6f) g = g * (0.6f / lg);
+        n = norm(n - g);
+      }
+    }
+  }
+  const float k = 450.0f, e = 0.3f;   // the glaze: features of ~2 mm, finite differences in noise units
+  const V3 q = s.po * k; const float h0 = fbm(q, 2);
+  V3 g = xfV(F, v3(fbm(q + v3(e, 0, 0), 2) - h0, fbm(q + v3(0, e, 0), 2) - h0, fbm(q + v3(0, 0, e), 2) - h0)) * (0.12f / e);
+  g = g - n * dot(g, n);
+  s.n = norm(n - g);
+}
 __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
   const Inst& I = P.inst[h.inst];
   M34 F, Iv; instMats(I, time, F, Iv);
@@ -250,6 +336,12 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       V3 c = lerp(lerp(lin(d[y0 * W + x0]), lin(d[y0 * W + x1]), fx), lerp(lin(d[y1 * W + x0]), lin(d[y1 * W + x1]), fx), fy);
       s.alb = c * 0.85f;  // keep painted whites below 1
       break; }
+    case P_STAINED: s.em = M.e * stainedGlass(M, s.u, s.v); break;   // a leaded lancet lit from behind
+    case P_CHINA: chinaSurf(s, F, false); break;
+    case P_SLATE: if (B.type == 0) chinaSurf(s, F, true); break;
+    case P_SIL:  // a lit window pane with a figure against the light: dark where the figure is
+      s.em = s.em * (1 - 0.96f * silMask(m, s.u, s.v));
+      break;
     case P_CHECK: {
       int a = (int)floorf(fu / M.p0) + (int)floorf(fv / M.p0);
       s.alb = (a & 1) ? M.a : M.b;
@@ -777,7 +869,7 @@ __global__ void renderKernel() {
       bool hitAny = trace(r, time, h);
       if (passes == 0 && P.beamSigma > 0) LB += T * headBeam(r, hitAny ? h.t : 8.0f, R, time);
       if (!hitAny) {
-        V3 env = outside(r, time, countEmit);
+        V3 env = outside(r, time, countEmit) * P.envScale;
         if (diffuseSeen) LA += T * env; else LB += T * env;
         if (!diffuseSeen) { alb = alb + v3(0); }
         break;
