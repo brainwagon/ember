@@ -179,9 +179,8 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
   const Mat M = P.mats[m];
   s.type = M.type; s.alb = M.a; s.trans = M.b; s.em = M.e; s.rough = M.rough; s.ior = M.ior; s.nee = M.p3 > 0.5f;
   s.front = dot(s.ng, r.d) < 0;
-  if (s.type != M_GLASS) {  // two-sided: face the viewer
+  if (s.type != M_GLASS) {  // two-sided: face the viewer (the shading normal is made to face it after the patterns)
     if (!s.front) { s.ng = -s.ng; s.n = -s.n; }
-    if (dot(s.n, -r.d) < 0.02f) s.n = norm(s.n + s.ng * (0.02f - dot(s.n, -r.d) + 0.01f) * 2.0f);
     if (dot(s.n, s.ng) < 0) s.n = s.ng;
   }
   // ---- procedural patterns (object space)
@@ -340,6 +339,22 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       break; }
     default: break;
   }
+  // ---- the eye must be in front of the shading normal. Interpolated normals near a silhouette or
+  // across a smoothed edge, and bump patterns, can face away from it; the BSDFs divide by the view
+  // cosine, so such a normal turns a surface into a blown-out glint. Blend the normal towards the
+  // geometric one (which faces the eye) just far enough: (1-t) n + t ng has view cosine eps before
+  // normalising, and at least eps after, since the blend is no longer than 1. Seen at a grazing
+  // angle (dot(ng, wo) < eps) the blend ends at ng itself. The old rule added a fixed multiple of ng
+  // instead, which fell short at grazing angles: the rails' neon and the ceiling's flecks.
+  if (s.type != M_GLASS) {
+    if (dot(s.n, s.ng) < 0) s.n = s.ng;   // bump patterns may also tip it below the surface
+    const float eps = 0.03f;
+    V3 wo = -r.d; float dn = dot(s.n, wo);
+    if (dn < eps) {
+      float dg = dot(s.ng, wo), t = fminf(1.0f, (eps - dn) / fmaxf(dg - dn, 1e-6f));
+      s.n = norm(s.n * (1 - t) + s.ng * t);
+    }
+  }
 }
 
 // ------------------------------------------------------------------ BSDF helpers
@@ -381,6 +396,7 @@ __device__ V3 bsdfEval(const Surf& s, V3 wo, V3 wi, float& pdf) {
     pdf = (1 - pr) * (-i.z) / PI; return s.trans * (-i.z / PI);
   }
   if (i.z <= 0 || dot(wi, s.ng) <= 0) return v3(0);
+  if (o.z <= 0) return v3(0);   // eye behind the shading normal: getSurf prevents this; never divide by a clamped cosine
   if (s.type == M_DIFFUSE || s.type == M_VELVET || s.type == M_THIN) {
     pdf = i.z / PI;
     V3 f = s.alb * (i.z / PI);
