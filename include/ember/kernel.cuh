@@ -512,7 +512,9 @@ __device__ __noinline__ V3 headBeam(Ray r, float tmax, Rnd& R, float time) {
     float t = t0 + (i + j) * dt;
     V3 x = o + d * t; float d2 = dot(x, x) + 1e-4f, dl = sqrtf(d2);
     float cosA = dot(x, a) / dl, spot = smooth(L.cosOuter, L.cosInner, cosA);
-    float ct = dot(x / dl, -d), ph = (1 - g * g) / (4 * 3.14159265f * powf(fmaxf(1 + g * g + 2 * g * ct, 1e-4f), 1.5f));
+    // ct = cos(scattering angle): the light travels along x/dl and leaves towards the camera along -d,
+    // so ct = 1 is straight through (camera looking into the lamp), where forward scattering peaks
+    float ct = dot(x / dl, -d), ph = (1 - g * g) / (4 * 3.14159265f * powf(fmaxf(1 + g * g - 2 * g * ct, 1e-4f), 1.5f));
     V3 wp = r.o + r.d * t;
     float dust = 0.55f + 0.9f * vnoise(wp * 38.0f + v3(0, -time * 0.04f, time * 0.03f));
     acc += L.L * (I * spot * ph * dust / d2);
