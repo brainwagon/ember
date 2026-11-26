@@ -1,6 +1,6 @@
 // kernel.cuh - CUDA path tracer for "Christmas Eve": two-level BVH, triangles + spheres, motion blur,
 // thin-lens hexagonal bokeh, procedural materials, a night sky with falling snow, and many-light sampling
-// (resampled importance sampling over a global power CDF mixed with a spatial near-light grid).
+// (resampled importance sampling over a global power alias table mixed with a spatial near-light grid).
 #pragma once
 #include "types.h"
 #include "wallpaper.h"
@@ -818,12 +818,14 @@ __device__ V3 outside(Ray r, float time, bool withMoon) {
 }
 
 // ------------------------------------------------------------------ lights
-__device__ __forceinline__ int cdfPick(float u) {
-  int lo = 0, hi = P.nLights - 1;
-  while (lo < hi) { int m = (lo + hi) >> 1; if (P.lightCdf[m] < u) lo = m + 1; else hi = m; }
-  return lo;
+// a light in proportion to its power, from one uniform number: its integer part picks a column of the
+// alias table, its fraction chooses between the column's light and its alias
+__device__ __forceinline__ int powerPick(float u) {
+  const float x = u * P.nLights; const int i = min((int)x, P.nLights - 1);
+  const float2 e = __ldg(reinterpret_cast<const float2*>(P.lightAlias + i));
+  return x - i < e.x ? i : __float_as_int(e.y);
 }
-__device__ __forceinline__ float cdfPdf(int i) { return P.lightCdf[i] - (i > 0 ? P.lightCdf[i - 1] : 0.f); }
+__device__ __forceinline__ float powerPdf(int i) { return __ldg(&P.lightAlias[i].pdf); }
 __device__ float lightTarget(const Light& L, V3 p, V3 n, bool twoSided) {
   if (L.type == L_DIR) { float c = dot(n, L.p); if (twoSided) c = fabsf(c); return fmaxf(c, 0.f) * lum(L.L) * 2 * PI * (1 - L.r); }
   V3 dv = L.p - p; float d2 = dot(dv, dv);
@@ -852,11 +854,11 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
     int li;
     bool fromGrid = nc > 0 && (k & 1);
     if (fromGrid) li = lst[min((int)(R.f() * nc), nc - 1)];
-    else li = cdfPick(R.f());
+    else li = powerPick(R.f());
     // mixture pdf
     float pg = 0;
     if (nc > 0 && li < G.maskWords * 32) { if ((G.mask[cell * G.maskWords + (li >> 5)] >> (li & 31)) & 1u) pg = 1.0f / nc; }
-    float psrc = nc > 0 ? 0.5f * cdfPdf(li) + 0.5f * pg : cdfPdf(li);
+    float psrc = nc > 0 ? 0.5f * powerPdf(li) + 0.5f * pg : powerPdf(li);
     if (psrc <= 0) continue;
     float t = lightTarget(P.lights[li], s.p, s.n, two);
     if (t <= 0) continue;

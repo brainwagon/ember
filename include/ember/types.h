@@ -37,10 +37,14 @@ struct Light {
   float cosInner; float power; int pad0, pad1;
 };
 
+// a light's entry in the alias table for picking lights by power (Vose): column i keeps light i with
+// probability q and otherwise gives `alias`; pdf is light i's own probability
+struct alignas(16) LightAlias { float q; int alias; float pdf; int pad; };
+
 struct Cam { V3 o, u, v, w; };  // w forward, u right, v up (scaled by tan(fov/2), aspect)
 struct Params {
   const Node4* nodes; const Tri* tris; const TriS* tris_s; const Sph* sphs; const Blas* blas;
-  const Inst* inst; const Node4* tlas; const int* tlasIdx; const Mat* mats; const Light* lights; const float* lightCdf;
+  const Inst* inst; const Node4* tlas; const int* tlasIdx; const Mat* mats; const Light* lights; const LightAlias* lightAlias;
   int nLights; int W, H; int spp; int sampleBase; unsigned frameSeed; int maxDepth; int debug;
   Cam cam0, cam1; float aperture, focus; float time0, shutter;
   float4* accA;   // denoisable radiance (rgb) + sample count
