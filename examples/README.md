@@ -8,12 +8,23 @@ copied from.
   toolkit's lathe (`revolve`) and `tube`; mesh files out and in
   (`saveOBJ`, `loadOBJ`, `savePLY`, `loadPLY`); a sphere light and a
   spot light with Haze; a device `environment` hook.
+- `cornell.cu`: the Cornell box, from its published dimensions: a
+  quad light (`quadLight`), colour bleeding, soft shadows, a Scene
+  that sets a default of Ember's own options (more bounces).
+- `materials.cu`: one sphere per BSDF (diffuse, plastic, metal,
+  mirror, glass, thin glass, translucent, velvet) and a sphere light,
+  under an HDRI sky the Scene writes itself as an `.exr`
+  (`m.envMap`, `ember::writeEXR`); `--lights env` shows the sky's
+  lighting alone.
 
 ## Build and render
 
     bin/ember-build examples/mesh.cu -o out/mesh
     out/mesh --still 0 --size 1280x720 --spp 128 --denoiser oidn \
              --out out/mesh.png
+    bin/ember-build examples/cornell.cu -o out/cornell
+    out/cornell --still 0 --size 800x800 --spp 256 --denoiser oidn \
+                --out out/cornell.png
 
 `--out` picks the format from the extension: `.png` for a display
 image, `.exr` for linear half-float radiance (what a compositor
@@ -34,6 +45,15 @@ The I/O parts have their own test, `tests/io_test.cu`:
 
     bin/ember-build tests/io_test.cu -o out/io_test && out/io_test
 
+The lights have theirs, `tests/lights_test.py` (about a minute on a
+GPU; python3 with numpy): the quad light against the analytic form
+factor, an Environment furnace, the map's orientation, and its
+importance sampling against uniform sampling.  It builds
+`tests/quad_test.cu` and `tests/env_test.cu`, renders with
+`--denoiser none` at high spp, and reads `--hdr` back:
+
+    python3 tests/lights_test.py
+
 ## Files and meshes in a Scene
 
 - Meshes: `#include <ember/mesh_io.h>`; `loadOBJ(m.stat, path, mat,
@@ -44,3 +64,16 @@ The I/O parts have their own test, `tests/io_test.cu`:
   `.ppm`), then a material with the `P_IMAGE` Pattern and `p0` set to
   the returned index (see `types.h`).  Texels are sRGB, row 0 at the
   top, `v = 1` at the top of the image, as in OBJ.
+
+## Lights and the Environment in a Scene
+
+- Quad light: declare it with `m.light({"group"})` in `build()`, set
+  it each frame with `f.lights[i] = ember::quadLight(centre, edge1,
+  edge2, radiance, twoSided)`.  It faces the way `cross(edge1,
+  edge2)` points.  It is an emitter, not a surface: no shadow, and
+  nothing to hide behind.
+- Environment map: `m.envMap("sky.exr", scale, rotationY)` in
+  `build()`; see the comment on the Environment in
+  `include/ember/run.h` for the orientation.  With an `environment`
+  hook, add `envRadiance(r.d)` in it only when `countEmit` is true.
+  `--lights env` shows the map alone.
