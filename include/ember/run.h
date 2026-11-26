@@ -1,0 +1,522 @@
+// run.h - Ember's driver and the host side of the Scene interface.
+//
+//   #include <ember/run.h>
+//   struct MyScene { ... };
+//   int main(int c, char** v) { return ember::run<MyScene>(c, v); }
+//
+// ember::run<S> owns everything generic: the command line (--help lists it), uploading, one BLAS per prototype
+// and a TLAS built every frame, the light alias table and near-light grid, the pass loop, post, the denoisers
+// (a-trous, OIDN), output and the timing line.  A Scene S is a default-constructible type, built into the
+// binary with ember/bin/ember-build.  It has a device side (static __device__ hooks, see kernel.cuh) and this
+// host side.  Units: metres, y up, right-handed, linear Rec.709, time in seconds.
+//
+//   required
+//     static constexpr float fps, duration;      frames per second; length in seconds
+//     void   build(Model& m);                    once, before anything is uploaded: fill the Model (model.h)
+//                                                with m.stat (static triangles), m.sph (static spheres), m.protos
+//                                                (the geometry of moving parts, each in its own frame), named
+//                                                materials (m.add), image textures (m.texture), named lights
+//                                                (m.light(groups, weight, near): the Scene fills in what they
+//                                                look like in frame()), m.glow(group, mat) to put a glowing
+//                                                material in a --lights group, m.grid (the near-light grid:
+//                                                lights with near = true must not move) and m.hazeLight.
+//                                                m.tintPatterns: the Scene Patterns whose shadowTint() lets light through.
+//                                                A sphere with light >= 0 is the visible face of that light.
+//     void   instances(float t, std::vector<PlacedInst>& out);
+//                                                the moving parts at time t: {prototype name, object-to-world}.
+//                                                Ember calls it at shutter open (t) and close (t + shutter) and
+//                                                blends the two transforms, so keep the order of out fixed.
+//     Camera camera(float t);                    {pos, tgt, fov, aperture, focus}, also asked at t + shutter
+//   optional (found by name, as the device hooks are)
+//     static constexpr float shutter;            seconds open; default half a frame
+//     void   frame(float t, Frame& f);           per frame, once: animate f.mats (a copy of m.mats; look names up
+//                                                with f.model.M(name)) and f.lights (one per m.light, all zero;
+//                                                set them with sphereLight/dirLight/spot), set the Scene
+//                                                parameters with f.params(your struct), and f.hazeSigma.
+//                                                f.on("group") is false while --lights switches that group off.
+//                                                Ember applies --lights and --matmask after this returns.
+//     float  exposure(float t);                  multiplies --exposure (default 1)
+//     float  fade(float t);                      0 black .. 1 (default 1)
+//     void   options(Cli& cli);                  register the Scene's own --options and commands
+//
+// The command line (see Cli::usage for the list) is owned by Ember; a Scene adds to it with cli.opt (a
+// value or a flag) and cli.command (runs after build(), then the program exits).
+#pragma once
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <strings.h>
+#include <string>
+#include <vector>
+#include <chrono>
+#include <functional>
+#include <algorithm>
+#include <type_traits>
+#include "model.h"
+#include "bvh.h"
+#include "kernel.cuh"
+#include "post.cuh"
+#ifdef HAVE_OIDN
+#include <OpenImageDenoise/oidn.h>
+#endif
+
+#define EMBER_CK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { fprintf(stderr, "CUDA %s at %s:%d\n", cudaGetErrorString(e), __FILE__, __LINE__); exit(1); } } while (0)
+
+namespace ember {
+
+// ------------------------------------------------------------------ what a Scene sees
+// Lights as a Scene's frame() sets them
+inline Light sphereLight(V3 p, float r, V3 L) { Light l{}; l.p = p; l.r = r; l.L = L; l.type = L_SPHERE; l.cosOuter = -2; l.pad0 = -1; return l; }
+inline Light dirLight(V3 dir, float halfAngle, V3 L) { Light l{}; l.p = dir; l.r = cosf(halfAngle); l.L = L; l.type = L_DIR; l.cosOuter = -2; l.pad0 = -1; return l; }
+inline Light& spot(Light& l, V3 axis, float outer, float inner) { l.sdir = axis; l.cosOuter = cosf(outer); l.cosInner = cosf(inner); return l; }
+
+// is `name` in the comma list `set` (names, light indices or ranges "a-b" of them; idx < 0: no index)
+inline bool inList(const std::string& set, const char* name, int idx) {
+  size_t a = 0;
+  while (a <= set.size()) {
+    size_t b = set.find(',', a); if (b == std::string::npos) b = set.size();
+    std::string tok = set.substr(a, b - a);
+    if (name && tok == name) return true;
+    if (idx >= 0 && !tok.empty() && isdigit((unsigned char)tok[0])) {
+      int lo = 0, hi = 0; if (sscanf(tok.c_str(), "%d-%d", &lo, &hi) < 2) hi = lo;
+      if (idx >= lo && idx <= hi) return true;
+    }
+    a = b + 1;
+  }
+  return false;
+}
+
+struct Frame {
+  float t; int index; const Model& model;
+  std::vector<Mat> mats;       // the materials this frame (a copy of model.mats)
+  std::vector<Light> lights;   // the lights this frame, one per model.lights
+  float hazeSigma = 0;         // density of the haze in the cone of model.hazeLight (0: no beam)
+  alignas(16) float scene[16] = {};
+  const std::string& lightSet;
+  bool on(const char* group) const { return lightSet.empty() || inList(lightSet, group, -1); }
+  template <class S> void params(const S& s) { static_assert(sizeof(S) <= sizeof(scene), "the Scene's parameters do not fit in Params::scene"); memcpy(scene, &s, sizeof s); }
+};
+
+// ------------------------------------------------------------------ the command line
+struct Args {
+  int W = 1920, H = 1080, spp = 64, pass = 4, from = 0, to = -1, still = -1, step = 1, debug = 0, maxDepth = 2;
+  unsigned seed = 0;                       // offsets the path-sampling seed (0: the Scene's own noise); post grain is unaffected
+  std::string out, pipe, hdr, nrm, denoiser = "atrous", lights, maskMat;
+  float exposure = 1.0f, time = -1.0f;
+  bool camOverride = false; V3 cp, ct; float fov = 50, fstop = 0;
+};
+struct Cli {
+  Args args;
+  struct Opt { std::string name, arg, help; std::function<void(const char*)> fn; bool command, scene; };
+  std::vector<Opt> opts; bool sceneOpts = false;
+  // --name ARG (arg non-empty) or a flag (arg empty)
+  void opt(const std::string& name, const std::string& arg, const std::string& help, std::function<void(const char*)> fn) { opts.push_back({name, arg, help, fn, false, sceneOpts}); }
+  // like opt, but runs after build() and the program then exits
+  void command(const std::string& name, const std::string& arg, const std::string& help, std::function<void(const char*)> fn) { opts.push_back({name, arg, help, fn, true, sceneOpts}); }
+  void usage(const char* prog) const {
+    fprintf(stderr, "usage: %s [options]\n", prog);
+    for (int sc = 0; sc < 2; sc++) {
+      if (sc) fprintf(stderr, "\nScene options:\n"); else fprintf(stderr, "\nEmber options:\n");
+      for (auto& o : opts) if (o.scene == (bool)sc) {
+        std::string l = "  " + o.name + (o.arg.empty() ? "" : " " + o.arg);
+        fprintf(stderr, "%-34s %s\n", l.c_str(), o.help.c_str());
+      }
+    }
+  }
+  void builtins() {
+    Args& A = args;
+    opt("--still", "N", "render frame N only", [&](const char* v) { A.still = atoi(v); });
+    opt("--frames", "A-B", "render frames A to B (default: the whole Scene)", [&](const char* v) { int a = 0, b = -1; int n = sscanf(v, "%d-%d", &a, &b); if (n < 2) b = a; A.from = a; A.to = b; });
+    opt("--step", "N", "with --frames, every Nth frame", [&](const char* v) { A.step = std::max(1, atoi(v)); });
+    opt("--spp", "N", "paths per pixel (64)", [&](const char* v) { A.spp = atoi(v); });
+    opt("--pass", "N", "paths per pixel per kernel launch (4)", [&](const char* v) { A.pass = std::max(1, atoi(v)); });
+    opt("--size", "WxH", "image size (1920x1080)", [&](const char* v) { if (sscanf(v, "%dx%d", &A.W, &A.H) != 2) { fprintf(stderr, "bad --size %s (WxH)\n", v); exit(2); } });
+    opt("--cam", "px,py,pz,tx,ty,tz[,fov[,fstop]]", "camera by position, target, vertical FOV (50) and lens aperture (0: pinhole)", [&](const char* v) {
+      float c[8] = {0}; sscanf(v, "%f,%f,%f,%f,%f,%f,%f,%f", c, c + 1, c + 2, c + 3, c + 4, c + 5, c + 6, c + 7);
+      A.camOverride = true; A.cp = v3(c[0], c[1], c[2]); A.ct = v3(c[3], c[4], c[5]); A.fov = c[6] > 0 ? c[6] : 50; A.fstop = c[7]; });
+    opt("--time", "T", "show the Scene at time T seconds, whatever the frame number", [&](const char* v) { A.time = (float)atof(v); });
+    opt("--out", "PATH", "output: .ppm display frames, .pfm linear HDR; %04d is the frame number", [&](const char* v) { A.out = v; });
+    opt("--pipe", "\"CMD\"", "send raw rgb24 display frames to the stdin of CMD instead of a file (CMD must know the size)", [&](const char* v) { A.pipe = v; });
+    opt("--denoiser", "oidn|atrous|none", "denoiser (atrous)", [&](const char* v) { A.denoiser = v; });
+    opt("--exposure", "X", "multiply the Scene's exposure", [&](const char* v) { A.exposure = (float)atof(v); });
+    opt("--debug", "N", "debug view N (see the kernel)", [&](const char* v) { A.debug = atoi(v); });
+    opt("--hdr", "PATH", "also write linear radiance x exposure (.pfm), before bloom and tone mapping", [&](const char* v) { A.hdr = v; });
+    opt("--nrm", "PATH", "also write the first-hit shading normals (.pfm)", [&](const char* v) { A.nrm = v; });
+    opt("--seed", "N", "offset the path-sampling seed (0)", [&](const char* v) { A.seed = (unsigned)strtoul(v, nullptr, 10); });
+    opt("--lights", "G1,G2,...", "keep only these light groups (the Scene's names, or indices and ranges a-b); emit: every other glowing material and the Environment", [&](const char* v) { A.lights = v; });
+    opt("--matmask", "NAME", "render material NAME as a flat emitter on black: a pixel-coverage mask", [&](const char* v) { A.maskMat = v; });
+    opt("--help", "", "this list", [&](const char*) {});
+  }
+};
+
+// ------------------------------------------------------------------ acceleration structures
+struct BlasInfo { int idx; V3 lo, hi; };
+struct Accel {
+  std::vector<Node> nodes; std::vector<Node4> nodes4; int stackNeed = 0; std::vector<Tri> tris; std::vector<TriS> triS; std::vector<Sph> sph; std::vector<Blas> blas;
+  // may light pass a shadow ray through this material? (kernel.cuh: traceBlas, shadow mode)
+  static bool shadowNeedsMat(const Mat& M, const Model& model) {
+    return M.type == M_FLAME || M.type == M_THIN || M.type == M_WINDOWLIT || (M.type == M_NEEDLE && M.ior < 0) || model.tintPatterns.count(M.pattern);
+  }
+  // the binary BVH just built at bin root `root` (leaves already offset), as 4-wide nodes: the BLAS root
+  int addBlas4(int root) { int need; int r4 = collapseBVH4(nodes, root, nodes4, need); stackNeed = std::max(stackNeed, need); return r4; }
+  BlasInfo addTriBlas(const Mesh& m, const Model& model) {
+    std::vector<BuildBox> bb(m.t.size());
+    for (size_t i = 0; i < m.t.size(); i++) { auto& t = m.t[i]; bb[i].lo = vmin(t.p[0], vmin(t.p[1], t.p[2])); bb[i].hi = vmax(t.p[0], vmax(t.p[1], t.p[2])); }
+    std::vector<int> order; int root = (int)nodes.size();
+    buildBVH(bb, order, nodes, 4);
+    int off = (int)tris.size();
+    for (int i = root; i < (int)nodes.size(); i++) if (nodes[i].count > 0) nodes[i].left += off;
+    for (int k : order) {
+      auto& t = m.t[k];
+      Tri T{}; T.v0 = t.p[0]; T.e1 = t.p[1] - t.p[0]; T.e2 = t.p[2] - t.p[0];
+      T.flags = shadowNeedsMat(model.mats[t.mat], model) ? TF_SHADOWMAT : 0;
+      tris.push_back(T);
+      TriS s; s.n0 = t.n[0]; s.n1 = t.n[1]; s.n2 = t.n[2];
+      s.u0 = t.uv[0]; s.v0 = t.uv[1]; s.u1 = t.uv[2]; s.v1 = t.uv[3]; s.u2 = t.uv[4]; s.v2 = t.uv[5]; s.mat = t.mat; s.pad = 0;
+      triS.push_back(s);
+    }
+    blas.push_back(Blas{addBlas4(root), 0, 0, 0});
+    return BlasInfo{(int)blas.size() - 1, nodes[root].bmin, nodes[root].bmax};
+  }
+  BlasInfo addSphBlas(const std::vector<SphH>& s, std::vector<int>& remap) {
+    std::vector<BuildBox> bb(s.size());
+    for (size_t i = 0; i < s.size(); i++) { bb[i].lo = s[i].c - v3(s[i].r); bb[i].hi = s[i].c + v3(s[i].r); }
+    std::vector<int> order; int root = (int)nodes.size();
+    buildBVH(bb, order, nodes, 2);
+    int off = (int)sph.size();
+    for (int i = root; i < (int)nodes.size(); i++) if (nodes[i].count > 0) nodes[i].left += off;
+    remap.assign(s.size(), -1);
+    for (size_t j = 0; j < order.size(); j++) { int k = order[j]; remap[k] = off + (int)j; sph.push_back(Sph{s[k].c, s[k].r, s[k].mat, s[k].light}); }
+    blas.push_back(Blas{addBlas4(root), 1, 0, 0});
+    return BlasInfo{(int)blas.size() - 1, nodes[root].bmin, nodes[root].bmax};
+  }
+};
+
+template <class T> T* upload(const std::vector<T>& v) { T* d; EMBER_CK(cudaMalloc(&d, std::max<size_t>(1, v.size()) * sizeof(T))); if (v.size()) EMBER_CK(cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice)); return d; }
+
+// Vose's alias table for picking lights in proportion to w (sum `total`); a light of zero weight is never picked
+inline std::vector<LightAlias> buildAlias(const std::vector<float>& w, float total) {
+  const int n = (int)w.size();
+  std::vector<LightAlias> t(n);
+  std::vector<double> s(n); std::vector<int> small, large;
+  for (int i = 0; i < n; i++) {
+    t[i] = LightAlias{1.0f, i, float(w[i] / total), 0};
+    s[i] = double(w[i]) * n / total;
+    (s[i] < 1.0 ? small : large).push_back(i);
+  }
+  while (!small.empty() && !large.empty()) {
+    int a = small.back(), b = large.back(); small.pop_back();
+    t[a].q = (float)s[a]; t[a].alias = b;
+    s[b] -= 1.0 - s[a];
+    if (s[b] < 1.0) { large.pop_back(); small.push_back(b); }
+  }
+  // what is left is 1 up to rounding: keep it, but send a zero-weight light's column to one that shines
+  int lit = 0; while (lit < n - 1 && !(w[lit] > 0)) lit++;
+  for (int i : small) { if (w[i] > 0) t[i].q = 1.0f; else { t[i].q = 0.0f; t[i].alias = lit; } }
+  for (int i : large) t[i].q = 1.0f;
+  return t;
+}
+
+// ------------------------------------------------------------------ files
+inline std::string numbered(const std::string& pat, int f) { char b[1024]; snprintf(b, sizeof b, pat.c_str(), f); return b; }
+inline bool endsWith(const std::string& s, const char* e) { size_t n = strlen(e); return s.size() >= n && !strcasecmp(s.c_str() + s.size() - n, e); }
+// a printf pattern with at most one integer conversion (the frame number)
+inline bool okPattern(const std::string& p) {
+  size_t i = p.find('%'); if (i == std::string::npos) return true;
+  i++; while (i < p.size() && isdigit((unsigned char)p[i])) i++;
+  return i < p.size() && p[i] == 'd' && p.find('%', i) == std::string::npos;
+}
+inline void writePFM(const std::string& path, const std::vector<float4>& px, int W, int H, float scale) {
+  FILE* fh = fopen(path.c_str(), "wb"); if (!fh) { fprintf(stderr, "cannot write %s\n", path.c_str()); exit(1); }
+  fprintf(fh, "PF\n%d %d\n-1.0\n", W, H);
+  for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) { float4 c = px[y * W + x]; float v[3] = {c.x * scale, c.y * scale, c.z * scale}; fwrite(v, 4, 3, fh); }
+  fclose(fh);
+}
+
+// ------------------------------------------------------------------ which optional host hooks a Scene has
+#define EMBER_HOST_HOOK(name, ...) \
+  template <class S, class = void> struct has_host_##name : std::false_type {}; \
+  template <class S> struct has_host_##name<S, std::void_t<decltype(std::declval<S&>().name(__VA_ARGS__))>> : std::true_type {};
+EMBER_HOST_HOOK(frame, 0.f, std::declval<Frame&>())
+EMBER_HOST_HOOK(exposure, 0.f)
+EMBER_HOST_HOOK(fade, 0.f)
+EMBER_HOST_HOOK(options, std::declval<Cli&>())
+#undef EMBER_HOST_HOOK
+template <class S, class = void> struct has_shutter : std::false_type {};
+template <class S> struct has_shutter<S, std::void_t<decltype(S::shutter)>> : std::true_type {};
+
+// ------------------------------------------------------------------ the driver
+template <class S>
+int run(int argc, char** argv) {
+  Cli cli; cli.builtins();
+  S scene;
+  cli.sceneOpts = true;
+  if constexpr (has_host_options<S>::value) scene.options(cli);
+  Args& A = cli.args;
+  std::vector<std::pair<const Cli::Opt*, std::string>> commands;
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i]; const Cli::Opt* o = nullptr;
+    for (auto& c : cli.opts) if (c.name == a) { o = &c; break; }
+    if (!o) { fprintf(stderr, "unknown option %s (try --help)\n", a.c_str()); return 2; }
+    if (o->name == "--help") { cli.usage(argv[0]); return 0; }
+    const char* v = "";
+    if (!o->arg.empty()) { if (i + 1 >= argc) { fprintf(stderr, "%s needs a value (%s)\n", a.c_str(), o->arg.c_str()); return 2; } v = argv[++i]; }
+    if (o->command) commands.push_back({o, v}); else o->fn(v);
+  }
+  if (!A.maskMat.empty()) A.lights = "none";   // a material mask: no lights, only the emitter
+  if (A.denoiser != "oidn" && A.denoiser != "atrous" && A.denoiser != "none") { fprintf(stderr, "unknown --denoiser %s (atrous, oidn, none)\n", A.denoiser.c_str()); return 2; }
+  if (!okPattern(A.out) || !okPattern(A.hdr) || !okPattern(A.nrm)) { fprintf(stderr, "--out, --hdr and --nrm take at most one %%04d\n"); return 2; }
+  const float FPS = S::fps, shutter = [] { if constexpr (has_shutter<S>::value) return (float)S::shutter; else return 0.5f / S::fps; }();
+  const bool denoise = A.denoiser != "none";
+
+  auto T0 = std::chrono::steady_clock::now();
+  Model model; scene.build(model);
+  for (auto& c : commands) { c.first->fn(c.second.c_str()); return 0; }
+  fprintf(stderr, "static tris %zu, spheres %zu, materials %zu\n", model.stat.t.size(), model.sph.size(), model.mats.size());
+  Accel acc;
+  BlasInfo bStat = acc.addTriBlas(model.stat, model);
+  std::vector<int> sphRemap;
+  BlasInfo bSph = acc.addSphBlas(model.sph, sphRemap);
+  std::map<std::string, BlasInfo> pb;
+  for (auto& kv : model.protos) pb[kv.first] = acc.addTriBlas(kv.second.m, model);
+  auto T1 = std::chrono::steady_clock::now();
+  fprintf(stderr, "BVH: %zu binary nodes, %zu 4-wide nodes, %zu tris, stack %d, build %.1fs\n", acc.nodes.size(), acc.nodes4.size(), acc.tris.size(),
+          acc.stackNeed, std::chrono::duration<double>(T1 - T0).count());
+  if (acc.stackNeed > BLAS_STACK) { fprintf(stderr, "BVH: traversal needs a stack of %d (BLAS_STACK %d)\n", acc.stackNeed, BLAS_STACK); return 1; }
+
+  // ---- lights: the near-light grid of the lights flagged near (built from their positions at the first frame)
+  const int nL = (int)model.lights.size();
+  Params P0{};
+  // ---- image textures: binary PPM (P6), packed into one device buffer
+  {
+    std::vector<uchar4> tex;
+    if (model.texFiles.size() > 16) { fprintf(stderr, "too many textures\n"); return 1; }
+    for (size_t k = 0; k < model.texFiles.size(); k++) {
+      FILE* ft = fopen(model.texFiles[k].c_str(), "rb");
+      int tw, th, mx;
+      if (!ft || fscanf(ft, "P6 %d %d %d", &tw, &th, &mx) != 3) { fprintf(stderr, "cannot read texture %s (a binary PPM)\n", model.texFiles[k].c_str()); return 1; }
+      fgetc(ft);
+      std::vector<unsigned char> px((size_t)tw * th * 3);
+      if (fread(px.data(), 1, px.size(), ft) != px.size()) { fprintf(stderr, "short texture %s\n", model.texFiles[k].c_str()); return 1; }
+      fclose(ft);
+      P0.texOff[k] = (int)tex.size(); P0.texW[k] = tw; P0.texH[k] = th;
+      for (size_t i = 0; i < (size_t)tw * th; i++) tex.push_back(make_uchar4(px[i * 3], px[i * 3 + 1], px[i * 3 + 2], 255));
+    }
+    P0.nTex = (int)model.texFiles.size(); P0.texData = upload(tex);
+    if (P0.nTex) fprintf(stderr, "textures: %d (%.1f MB)\n", P0.nTex, tex.size() * 4 / 1e6);
+  }
+  P0.nodes = upload(acc.nodes4); P0.tris = upload(acc.tris); P0.tris_s = upload(acc.triS); P0.sphs = upload(acc.sph); P0.blas = upload(acc.blas);
+  Mat* dMats; EMBER_CK(cudaMalloc(&dMats, std::max<size_t>(1, model.mats.size()) * sizeof(Mat)));
+  Light* dLights; EMBER_CK(cudaMalloc(&dLights, std::max(1, nL) * sizeof(Light)));
+  LightAlias* dAlias; EMBER_CK(cudaMalloc(&dAlias, std::max(1, nL) * sizeof(LightAlias)));
+  const int MAX_INST = 256;
+  Inst* dInst; EMBER_CK(cudaMalloc(&dInst, MAX_INST * sizeof(Inst)));
+  Node4* dTlas; EMBER_CK(cudaMalloc(&dTlas, 2 * MAX_INST * sizeof(Node4)));
+  int* dTlasIdx; EMBER_CK(cudaMalloc(&dTlasIdx, MAX_INST * sizeof(int)));
+  const int W = A.W, H = A.H, NP = W * H;
+  float4 *accA, *accB, *accAlb, *accNrm;
+  EMBER_CK(cudaMalloc(&accA, NP * 16)); EMBER_CK(cudaMalloc(&accB, NP * 16)); EMBER_CK(cudaMalloc(&accAlb, NP * 16)); EMBER_CK(cudaMalloc(&accNrm, NP * 16));
+  PostP Q{}; Q.W = W; Q.H = H; Q.accA = accA; Q.accB = accB; Q.accAlb = accAlb; Q.accNrm = accNrm;
+  EMBER_CK(cudaMalloc(&Q.col, NP * 16)); EMBER_CK(cudaMalloc(&Q.col2, NP * 16)); EMBER_CK(cudaMalloc(&Q.guide, NP * 16)); EMBER_CK(cudaMalloc(&Q.alb, NP * 16)); EMBER_CK(cudaMalloc(&Q.hdr, NP * 16));
+  const int SW = W / 4, SH = H / 4;
+  EMBER_CK(cudaMalloc(&Q.small, SW * SH * 16)); EMBER_CK(cudaMalloc(&Q.small2, SW * SH * 16));
+  for (int k = 0; k < 3; k++) EMBER_CK(cudaMalloc(&Q.bl[k], SW * SH * 16));
+  EMBER_CK(cudaMalloc(&Q.out, NP * 3));
+  std::vector<unsigned char> img(NP * 3);
+
+  // ---- frames and output
+  int f0 = A.from, f1 = A.to;
+  if (A.still >= 0) f0 = f1 = A.still;
+  else if (A.to < 0) { f0 = 0; f1 = (int)(S::duration * FPS) - 1; }
+  FILE* pipe = nullptr;
+  std::string outPat = A.out.empty() ? (f0 == f1 ? "still.ppm" : "frame%04d.ppm") : A.out;
+  if (!A.pipe.empty()) {
+    pipe = popen(A.pipe.c_str(), "w");
+    if (!pipe) { fprintf(stderr, "cannot start %s\n", A.pipe.c_str()); return 1; }
+  } else if (f0 != f1 && outPat.find('%') == std::string::npos) { fprintf(stderr, "--out needs %%04d to write more than one frame\n"); return 2; }
+  dim3 bs(16, 8), gs((W + 15) / 16, (H + 7) / 8), gsS((SW + 15) / 16, (SH + 7) / 8);
+  // ---- optional Intel Open Image Denoise (CUDA device, sharing our device buffers)
+  const bool useOidn = A.denoiser == "oidn";
+#ifdef HAVE_OIDN
+  OIDNDevice odev = nullptr; OIDNFilter ofilt = nullptr; float4 *oIn = nullptr, *oOut = nullptr;
+  if (useOidn) {
+    int devId = 0; cudaStream_t strm = 0;
+    odev = oidnNewCUDADevice(&devId, &strm, 1);
+    oidnCommitDevice(odev);
+    EMBER_CK(cudaMalloc(&oIn, NP * 16)); EMBER_CK(cudaMalloc(&oOut, NP * 16));
+    ofilt = oidnNewFilter(odev, "RT");
+    oidnSetSharedFilterImage(ofilt, "color", oIn, OIDN_FORMAT_FLOAT3, W, H, 0, 16, 16 * (size_t)W);
+    oidnSetSharedFilterImage(ofilt, "albedo", Q.alb, OIDN_FORMAT_FLOAT3, W, H, 0, 16, 16 * (size_t)W);
+    oidnSetSharedFilterImage(ofilt, "normal", Q.guide, OIDN_FORMAT_FLOAT3, W, H, 0, 16, 16 * (size_t)W);
+    oidnSetSharedFilterImage(ofilt, "output", oOut, OIDN_FORMAT_FLOAT3, W, H, 0, 16, 16 * (size_t)W);
+    oidnSetFilterBool(ofilt, "hdr", true);
+    oidnSetFilterInt(ofilt, "quality", OIDN_QUALITY_HIGH);
+    oidnCommitFilter(ofilt);
+    const char* msg;
+    if (oidnGetDeviceError(odev, &msg) != OIDN_ERROR_NONE) { fprintf(stderr, "OIDN: %s\n", msg); return 1; }
+    fprintf(stderr, "denoiser: OIDN %d.%d.%d on CUDA\n", oidnGetDeviceInt(odev, "versionMajor"), oidnGetDeviceInt(odev, "versionMinor"), oidnGetDeviceInt(odev, "versionPatch"));
+  }
+#else
+  if (useOidn) { fprintf(stderr, "this build has no OIDN support (rebuild with OIDN_DIR set)\n"); return 1; }
+#endif
+  bool gridDone = false;
+  for (int f = f0; f <= f1; f += A.step) {
+    auto tf0 = std::chrono::steady_clock::now();
+    const float t = A.time >= 0 ? A.time : f / FPS;
+    // ---- the Scene's frame: materials and lights
+    Frame fr{t, f, model, model.mats, std::vector<Light>(nL), 0.0f, {}, A.lights};
+    if constexpr (has_host_frame<S>::value) scene.frame(t, fr);
+    std::vector<Mat>& mats = fr.mats;
+    for (int i = 0; i < (int)model.sph.size(); i++) if (model.sph[i].light >= 0) fr.lights[model.sph[i].light].pad0 = sphRemap[i];   // a light's visible face
+    if (!A.lights.empty()) {   // --lights: switch groups off
+      for (size_t k = 0; k < mats.size(); k++) { auto g = model.glowGroup.find((int)k); if (!fr.on(g == model.glowGroup.end() ? "emit" : g->second.c_str())) mats[k].e = v3(0); }
+      for (int i = 0; i < nL; i++) {
+        bool keep = inList(A.lights, nullptr, i);
+        for (auto& g : model.lights[i].groups) keep = keep || inList(A.lights, g.c_str(), i);
+        if (!keep) fr.lights[i].L = v3(0);
+      }
+    }
+    if (!A.maskMat.empty()) { Mat& r = mats[model.M(A.maskMat)]; r.type = M_EMIT; r.e = v3(0, 1000.0f, 0); r.p3 = 0; r.pattern = P_NONE; }   // one material as a flat emitter: a pixel-coverage mask
+    EMBER_CK(cudaMemcpy(dMats, mats.data(), mats.size() * sizeof(Mat), cudaMemcpyHostToDevice));
+    // ---- instances (static + moving, transforms at shutter open and close)
+    std::vector<PlacedInst> pi0, pi1;
+    scene.instances(t, pi0); scene.instances(t + shutter, pi1);
+    if (pi0.size() != pi1.size()) { fprintf(stderr, "instances(t) and instances(t + shutter) placed %zu and %zu parts\n", pi0.size(), pi1.size()); return 1; }
+    std::vector<Inst> inst;
+    std::vector<BuildBox> ibox;
+    auto addInst = [&](int blas, V3 lo, V3 hi, const M34& X0, const M34& X1) {
+      Inst I{}; I.f0 = X0; I.f1 = X1; I.i0 = minv(X0); I.i1 = minv(X1); I.blas = blas;
+      I.flags = memcmp(&X0, &X1, sizeof(M34)) ? 1 : 0; I.scale = 1;
+      BuildBox b{v3(1e30f), v3(-1e30f)};
+      for (int c = 0; c < 8; c++) {
+        V3 p = v3((c & 1) ? hi.x : lo.x, (c & 2) ? hi.y : lo.y, (c & 4) ? hi.z : lo.z);
+        V3 a = xfP(X0, p), bb = xfP(X1, p); b.lo = vmin(b.lo, vmin(a, bb)); b.hi = vmax(b.hi, vmax(a, bb));
+      }
+      b.lo = b.lo - v3(1e-4f); b.hi = b.hi + v3(1e-4f);
+      inst.push_back(I); ibox.push_back(b);
+    };
+    addInst(bStat.idx, bStat.lo, bStat.hi, Mid(), Mid());
+    addInst(bSph.idx, bSph.lo, bSph.hi, Mid(), Mid());
+    for (size_t k = 0; k < pi0.size(); k++) {
+      auto it = pb.find(pi0[k].proto);
+      if (it == pb.end() || pi1[k].proto != pi0[k].proto) { fprintf(stderr, "instance of unknown prototype \"%s\"\n", pi0[k].proto.c_str()); return 1; }
+      addInst(it->second.idx, it->second.lo, it->second.hi, pi0[k].X, pi1[k].X);
+    }
+    if ((int)inst.size() > MAX_INST) { fprintf(stderr, "%zu instances (at most %d)\n", inst.size(), MAX_INST); return 1; }
+    std::vector<int> torder; std::vector<Node> tl; std::vector<Node4> tl4;
+    buildBVH(ibox, torder, tl, 1);
+    int tneed; collapseBVH4(tl, 0, tl4, tneed);
+    if (tneed > TLAS_STACK || (int)tl4.size() > 2 * MAX_INST) { fprintf(stderr, "TLAS: stack %d (TLAS_STACK %d), %zu nodes\n", tneed, TLAS_STACK, tl4.size()); return 1; }
+    EMBER_CK(cudaMemcpy(dInst, inst.data(), inst.size() * sizeof(Inst), cudaMemcpyHostToDevice));
+    EMBER_CK(cudaMemcpy(dTlas, tl4.data(), tl4.size() * sizeof(Node4), cudaMemcpyHostToDevice));
+    EMBER_CK(cudaMemcpy(dTlasIdx, torder.data(), torder.size() * sizeof(int), cudaMemcpyHostToDevice));
+    // ---- near-light grid, once: the K nearest near lights to each cell's centre, within the grid's radius
+    if (!gridDone) {
+      gridDone = true;
+      const NearGrid& ng = model.grid;
+      LightGrid lg; lg.lo = ng.lo; lg.cell = ng.cell; lg.nx = ng.nx; lg.ny = ng.ny; lg.nz = ng.nz; lg.K = ng.K;
+      std::vector<int> nearIdx; for (int i = 0; i < nL; i++) if (model.lights[i].near) nearIdx.push_back(i);
+      const int ncell = lg.nx * lg.ny * lg.nz, Kc = std::min(lg.K, (int)nearIdx.size());
+      std::vector<int> gIdx(ncell * lg.K, 0), gCnt(ncell, 0);
+      for (int z = 0; z < lg.nz; z++) for (int y = 0; y < lg.ny; y++) for (int x = 0; x < lg.nx; x++) {
+        V3 c = lg.lo + v3((x + 0.5f) * lg.cell, (y + 0.5f) * lg.cell, (z + 0.5f) * lg.cell);
+        std::vector<std::pair<float, int>> sc;
+        for (int i : nearIdx) { V3 d = fr.lights[i].p - c; sc.push_back({dot(d, d) + 0.0004f, i}); }
+        std::partial_sort(sc.begin(), sc.begin() + Kc, sc.end());
+        int cell = (z * lg.ny + y) * lg.nx + x;
+        int n = 0; for (int k = 0; k < Kc; k++) if (sc[k].first < ng.radius * ng.radius) gIdx[cell * lg.K + n++] = sc[k].second;
+        gCnt[cell] = n;
+      }
+      lg.maskWords = (nL + 31) / 32;
+      std::vector<unsigned> gMask(ncell * lg.maskWords, 0u);
+      for (int c = 0; c < ncell; c++) for (int k = 0; k < gCnt[c]; k++) { int li = gIdx[c * lg.K + k]; gMask[c * lg.maskWords + (li >> 5)] |= 1u << (li & 31); }
+      lg.idx = upload(gIdx); lg.cnt = upload(gCnt); lg.mask = upload(gMask);
+      EMBER_CK(cudaMemcpyToSymbol(G, &lg, sizeof(lg)));
+    }
+    // ---- lights: picked by power (luminance x area, or a direction's fixed share), times the light's weight
+    std::vector<float> pw(nL); float tot = 0;
+    for (int i = 0; i < nL; i++) {
+      Light& l = fr.lights[i];
+      float w = l.type == L_DIR ? (maxc(l.L) > 0 ? 6.0f : 0.0f) : lum(l.L) * l.r * l.r * 4000.0f;
+      w *= model.lights[i].weight;
+      l.power = w; pw[i] = w; tot += w;
+    }
+    if (tot <= 0) { for (auto& w : pw) w = 1; tot = (float)nL; }   // all lights off (diagnostics)
+    std::vector<LightAlias> alias = buildAlias(pw, tot);
+    if (nL) { EMBER_CK(cudaMemcpy(dLights, fr.lights.data(), nL * sizeof(Light), cudaMemcpyHostToDevice)); EMBER_CK(cudaMemcpy(dAlias, alias.data(), nL * sizeof(LightAlias), cudaMemcpyHostToDevice)); }
+    // ---- camera
+    Camera c0 = scene.camera(t), c1 = scene.camera(t + shutter);
+    if (A.camOverride) { c0 = c1 = Camera{A.cp, A.ct, A.fov, 0, len(A.ct - A.cp)}; if (A.fstop > 0) c0.aperture = c1.aperture = A.fstop; }
+    auto mk = [&](const Camera& c) {
+      Cam C; V3 fw = norm(c.tgt - c.pos), rt = norm(cross(fw, v3(0, 1, 0))), upv = cross(rt, fw);
+      float th = tanf(c.fov * 0.5f * PI / 180.0f);
+      C.o = c.pos; C.w = fw; C.u = rt * (th * W / H); C.v = upv * th; return C; };
+    Params p = P0;
+    p.mats = dMats; p.lights = dLights; p.lightAlias = dAlias; p.nLights = nL; p.inst = dInst; p.tlas = dTlas; p.tlasIdx = dTlasIdx;
+    p.W = W; p.H = H; p.cam0 = mk(c0); p.cam1 = mk(c1); p.aperture = c0.aperture; p.focus = c0.focus; p.time0 = t; p.shutter = shutter;
+    p.beamLight = model.hazeLight; p.beamSigma = model.hazeLight >= 0 ? fr.hazeSigma : 0.0f;
+    p.maxDepth = A.maxDepth; p.debug = A.debug; p.frameSeed = f * 7919u + 13u + A.seed * 0x9E3779B9u;
+    p.accA = accA; p.accB = accB; p.accAlb = accAlb; p.accNrm = accNrm;
+    memcpy(p.scene, fr.scene, sizeof p.scene);
+    EMBER_CK(cudaMemset(accA, 0, NP * 16)); EMBER_CK(cudaMemset(accB, 0, NP * 16)); EMBER_CK(cudaMemset(accAlb, 0, NP * 16)); EMBER_CK(cudaMemset(accNrm, 0, NP * 16));
+    for (int s = 0; s < A.spp; s += A.pass) {
+      p.spp = std::min(A.pass, A.spp - s); p.sampleBase = s;
+      EMBER_CK(cudaMemcpyToSymbol(P, &p, sizeof(p)));
+      renderKernel<S><<<gs, bs>>>();
+      EMBER_CK(cudaGetLastError());
+      EMBER_CK(cudaDeviceSynchronize());
+    }
+    // ---- post
+    float expo = 1.0f, fade = 1.0f;
+    if constexpr (has_host_exposure<S>::value) expo = scene.exposure(t);
+    if constexpr (has_host_fade<S>::value) fade = scene.fade(t);
+    Q.exposure = A.exposure * expo;
+    Q.fade = fade;
+    Q.grain = 0.012f; Q.seed = f * 2654435761u; Q.bloom = 0.09f; Q.sigmaL = 4.0f;
+    kResolve<<<gs, bs>>>(Q);
+    float4* cur = Q.col; float4* nxt = Q.col2;
+    kDespeckle<<<gs, bs>>>(Q, cur, nxt, 1.6f, 0.02f); std::swap(cur, nxt);
+    int remod = 0;
+#ifdef HAVE_OIDN
+    if (useOidn) {
+      kRemod<<<gs, bs>>>(Q, cur, oIn);
+      EMBER_CK(cudaDeviceSynchronize());
+      oidnExecuteFilter(ofilt);
+      const char* msg;
+      if (oidnGetDeviceError(odev, &msg) != OIDN_ERROR_NONE) { fprintf(stderr, "OIDN: %s\n", msg); return 1; }
+      cur = oOut; remod = 1;
+    } else
+#endif
+    if (denoise) for (int it = 0; it < 4; it++) { kAtrous<<<gs, bs>>>(Q, cur, nxt, 1 << it); std::swap(cur, nxt); }
+    kCombine<<<gs, bs>>>(Q, cur, remod);
+    if (!A.nrm.empty()) {   // first-hit shading normals (the denoiser's guide), world space, averaged over the pixel
+      std::vector<float4> nb(NP); EMBER_CK(cudaMemcpy(nb.data(), Q.guide, NP * 16, cudaMemcpyDeviceToHost));
+      writePFM(numbered(A.nrm, f), nb, W, H, 1.0f);
+    }
+    const bool outHdr = endsWith(outPat, ".pfm") && !pipe;
+    if (!A.hdr.empty() || outHdr) {   // linear radiance x exposure, before bloom/tone: 1.0 is about 80% grey after ACES
+      std::vector<float4> hb(NP); EMBER_CK(cudaMemcpy(hb.data(), Q.hdr, NP * 16, cudaMemcpyDeviceToHost));
+      fprintf(stderr, "hdr exposure %.6f\n", Q.exposure);   // bloom clamps the unexposed radiance at 200
+      if (!A.hdr.empty()) writePFM(numbered(A.hdr, f), hb, W, H, Q.exposure);
+      if (outHdr) writePFM(numbered(outPat, f), hb, W, H, Q.exposure);
+    }
+    kDown<<<gsS, bs>>>(Q);
+    float sig[3] = {1.5f, 5.0f, 14.0f};
+    for (int k = 0; k < 3; k++) { kBlur<<<gsS, bs>>>(SW, SH, Q.small, Q.small2, sig[k], 1); kBlur<<<gsS, bs>>>(SW, SH, Q.small2, Q.bl[k], sig[k], 0); }
+    kTone<<<gs, bs>>>(Q);
+    EMBER_CK(cudaDeviceSynchronize());
+    EMBER_CK(cudaMemcpy(img.data(), Q.out, NP * 3, cudaMemcpyDeviceToHost));
+    auto tf1 = std::chrono::steady_clock::now();
+    fprintf(stderr, "frame %d t=%.2f %.2fs\n", f, t, std::chrono::duration<double>(tf1 - tf0).count());
+    if (pipe) fwrite(img.data(), 1, img.size(), pipe);
+    else if (!outHdr) {
+      FILE* fp = fopen(numbered(outPat, f).c_str(), "wb");
+      if (!fp) { fprintf(stderr, "cannot write %s\n", numbered(outPat, f).c_str()); return 1; }
+      fprintf(fp, "P6\n%d %d\n255\n", W, H); fwrite(img.data(), 1, img.size(), fp); fclose(fp);
+    }
+  }
+  if (pipe) { int rc = pclose(pipe); if (rc) { fprintf(stderr, "%s failed %d\n", A.pipe.c_str(), rc); return 1; } }
+  return 0;
+}
+
+}  // namespace ember

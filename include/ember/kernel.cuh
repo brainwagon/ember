@@ -165,7 +165,7 @@ __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3&
               }
             T = T * tr; if (maxc(T) < 0.02f) return true; continue;
           }
-          if (B.type == 1 && pi == h.prim) continue;  // the target bulb itself
+          if (B.type == 1 && pi == h.prim) continue;  // the light's own sphere
           T = v3(0); return true;
         }
       }
@@ -203,7 +203,7 @@ __device__ bool traceAll(Ray r, float time, float tmax, Hit& h, V3& T) {
   return any;
 }
 template <class SC> __device__ __forceinline__ bool trace(Ray r, float time, Hit& h) { V3 T; h.t = INF; return traceAll<0, SC>(r, time, INF, h, T); }
-// shadow: returns transmittance; skipPrim = sphere prim of the target bulb (or -1)
+// shadow: returns transmittance; skipPrim = sphere prim of the target light (or -1)
 template <class SC> __device__ __forceinline__ V3 shadow(Ray r, float time, float tmax, int skipPrim) {
   Hit h; h.prim = skipPrim; V3 T = v3(1);
   traceAll<1, SC>(r, time, tmax, h, T);
@@ -575,7 +575,7 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
     float bb = dot(-dv, wi), cc = d2 - L.r * L.r, disc = bb * bb - cc;
     tmax = (disc > 0 ? (-bb - sqrtf(disc)) : d) * 0.999f;
     if (L.cosOuter > -1.5f) Le = Le * smooth(L.cosOuter, L.cosInner, -dot(wi, L.sdir));
-    skip = L.pad0;  // sphere primitive of the bulb (or -1)
+    skip = L.pad0;  // sphere primitive of the light's face (or -1)
   }
   if (maxc(Le) <= 0) return v3(0);
   float pdfb;
