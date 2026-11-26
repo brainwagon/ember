@@ -238,6 +238,47 @@ __device__ __noinline__ void chinaSurf(Surf& s, const M34& F, bool slate) {
   g = g - n * dot(g, n);
   s.n = norm(n - g);
 }
+// a Tiffany shade's leaded glass, lit from inside. (u, v): round the shade (0-1) and down from the crown
+// (0-1; the vertical border is v > 0.82). The pieces are the cells of a jittered grid (Voronoi), the
+// lead the borders between them: a crown of amber, six red and rose blossoms with green leaves on an
+// amber ground, and a border of blue-green tiles
+__device__ __noinline__ V3 tiffanyGlass(float u, float v) {
+  if (v > 0.82f) {
+    const float fv = (v - 0.82f) / 0.18f, ru = u * 48; const int c = (int)floorf(ru); const float fu = ru - c;
+    const float dl = fminf(fminf(fu, 1 - fu), fminf(fv, 1 - fv) * 0.8f);
+    const V3 col = (c & 1) ? v3(0.10f, 0.34f, 0.42f) : v3(0.22f, 0.46f, 0.20f);
+    return col * (dl < 0.07f ? 0.03f : 0.8f + 0.4f * h01(c * 7919u + 3u));
+  }
+  const int NU = 56; const float NV = 16;
+  const float x = u * NU, y = v / 0.82f * NV;
+  const int ix = (int)floorf(x), iy = (int)floorf(y);
+  float d1 = 1e9f, d2 = 1e9f, sx = 0, sy = 0; unsigned id = 0;
+  for (int dy = -1; dy <= 1; dy++)
+    for (int dx = -1; dx <= 1; dx++) {
+      const int cx = ix + dx, cy = iy + dy, cw = ((cx % NU) + NU) % NU;
+      const unsigned hh = hcell(cw, cy, 31);
+      const float px = cx + 0.15f + 0.7f * h01(hh), py = cy + 0.15f + 0.7f * h01(hh ^ 0x5bd1e995u);
+      const float d = (x - px) * (x - px) + (y - py) * (y - py);
+      if (d < d1) { d2 = d1; d1 = d; sx = px; sy = py; id = hh; } else if (d < d2) d2 = d;
+    }
+  const float lead = sqrtf(d2) - sqrtf(d1);
+  const float h = h01(id ^ 0x27d4eb2fu), sv = sy / NV * 0.82f;
+  V3 col;
+  if (sv < 0.1f) col = v3(0.85f, 0.55f, 0.18f);   // crown
+  else {
+    float best = 1e9f, bdy = 0;
+    for (int k = 0; k < 6; k++) {
+      float du = sx / NU - (k + 0.5f) / 6.0f; du -= rintf(du);
+      const float ddx = du * NU, ddy = (sv - 0.45f) / 0.82f * NV, r2 = ddx * ddx + ddy * ddy;
+      if (r2 < best) { best = r2; bdy = ddy; }
+    }
+    const float r = sqrtf(best);
+    if (r < 2.0f) col = h < 0.5f ? v3(0.80f, 0.10f, 0.08f) : h < 0.8f ? v3(0.90f, 0.35f, 0.40f) : v3(0.95f, 0.55f, 0.20f);   // blossom
+    else if (r < 3.8f && bdy > -1.5f) col = h < 0.5f ? v3(0.16f, 0.42f, 0.10f) : v3(0.30f, 0.52f, 0.14f);                 // leaves
+    else col = h < 0.4f ? v3(0.85f, 0.52f, 0.14f) : h < 0.75f ? v3(0.70f, 0.38f, 0.08f) : v3(0.92f, 0.68f, 0.28f);          // amber ground
+  }
+  return col * (lead < 0.12f ? 0.03f : 0.8f + 0.4f * h01(id));
+}
 __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
   const Inst& I = P.inst[h.inst];
   M34 F, Iv; instMats(I, time, F, Iv);
@@ -338,6 +379,7 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       break; }
     case P_STAINED: s.em = M.e * stainedGlass(M, s.u, s.v); break;   // a leaded lancet lit from behind
     case P_CHINA: chinaSurf(s, F, false); break;
+    case P_TIFFANY: s.em = M.e * tiffanyGlass(s.u, s.v); break;
     case P_SLATE: if (B.type == 0) chinaSurf(s, F, true); break;
     case P_SIL:  // a lit window pane with a figure against the light: dark where the figure is
       s.em = s.em * (1 - 0.96f * silMask(m, s.u, s.v));
