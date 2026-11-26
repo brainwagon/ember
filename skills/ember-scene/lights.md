@@ -1,0 +1,98 @@
+# Lights, Haze, Light groups, the Environment
+
+Source: top of `include/ember/run.h`, `model.h`, `types.h`.  All of it
+is used in `tour.cu`; `examples/cornell.cu` (quad) and
+`examples/materials.cu` (Environment map) show the rest.
+
+## Declare in build(), shape in frame()
+
+```cpp
+int L_KEY = m.light({"key", "lamps"}, /*weight=*/1.0f, /*near=*/false);
+...
+void frame(float t, ember::Frame& f) {
+  f.lights[L_KEY] = ember::sphereLight(pos, radius, radiance);
+}
+```
+
+`m.light` fixes the light's index and its **Light group** names (what
+`--lights` switches).  `frame()` sets what each looks like; a light
+never set there has radiance zero (off).  `weight` multiplies the
+power by which lights are picked (the film's fire 2.0, headlight
+0.3); `near` puts a static light in the near-light grid (see
+`SKILL.md` Limits).
+
+| Light | Make it with | Notes |
+| --- | --- | --- |
+| sphere | `sphereLight(p, r, L)` | a ball of radiance `L` |
+| spot | `spot(light, axis, outer, inner)` on a sphere light | cone half angles in radians; fades between |
+| distant (sun, moon) | `dirLight(dirTowardsLight, halfAngle, L)` | a disc; a sun is half angle 0.0047 (real) to 0.026 (`materials.cu`) |
+| quad (softbox, panel, window) | `quadLight(centre, e1, e2, L, twoSided=false)` | edge vectors at full length; emits to the side `cross(e1, e2)` points to; not geometry: casts no shadow, the ceiling needs no hole; seen by camera and bounce rays; at most 16 |
+| Environment map | `m.envMap(path, scale, rotY)` | below |
+
+Every light is sampled directly (resampled importance sampling) and
+is also an emitter a ray can see.  The counting rule: a camera ray,
+or one only mirrored, refracted or passed through, counts the
+emitter it hits; a ray that scattered off a diffuse or glossy
+surface does not, because light sampling already covers it.
+
+**A sphere light is invisible unless the Scene places its face**:
+a sphere in `m.sph` with `light = index` and an `M_EMIT` material
+flagged `MF_NEE` (see `tour.cu`'s lamp).  The light's radiance
+(from `frame()`) is what the face shows.
+
+## Units and exposure
+
+Radiance, not watts.  A sphere light of radiance `L` and radius `r`
+lights a surface straight below at distance `d` to
+`albedo * L * (r / d)^2` (measured: 0.04168 against 0.04167
+predicted).  After exposure 1 and the ACES curve, 1.0 is 80% grey and
+about 3 is white; `exposure(t)` or `--exposure X` scale it.  Pick `L`
+so what you see is about 0.2 to 1.  The sun: radiance 1500 at half
+angle 1.5 degrees is about 3 W/m2, a white surface at radiance 1
+(`materials.cu`); the real sun's half angle is 0.0047.  The Cornell
+quad light is 18.4 15.6 8 with exposure 1.7.
+
+Lights are picked in proportion to power (luminance x area x
+`weight`), mixed with the near-light grid; use `weight` to rebalance.
+
+## Haze (a visible beam)
+
+`f.haze(light, sigma, reach=3)` on a **spot** light: single scattering
+in a thin medium inside its cone, forward scattering, drifting dust.
+`sigma` is density per metre (0.5 is faint; `mesh.cu` uses 1.2); `reach`
+how far from the camera the beam is followed. At most 4 per frame; a
+non-spot light is ignored with a message. Shadows inside the beam are
+ignored. It glows when the camera looks into the beam.
+
+## Light groups
+
+`--lights key,spot` keeps only those groups (names, indices, or ranges
+`12-20`) and switches every other light off.  Besides the Scene's
+names there are two: `emit` (every glowing material not given another
+group by `m.glow(group, mat)`, and the Environment map) and `env`
+(the Environment map alone).  `--lights none` is everything off.  A
+render per group, added up, equals the full render: that is how the
+film's rail blowout was traced to the tree bulbs, the fire or the
+moon.  A sky made by an `environment` hook is in a group only if the
+Scene puts it there with `f.on("emit")` (do it).
+
+## The Environment
+
+What a ray sees that leaves the geometry.  Either:
+
+- an Environment map: `m.envMap("sky.exr", scale, rotY)`, an
+  equirectangular `.exr` or `.hdr` of linear radiance.  Orientation,
+  y up: the middle of the image looks along -z, u grows towards +x,
+  the top row is straight up; `rotY` (radians) turns the sky
+  anticlockwise seen from above.  It is also a light, sampled by
+  luminance and by the BSDF, so a sun in it casts a sharp shadow with
+  little noise; keep real sun radiance in the file (hundreds to
+  thousands), not clipped.
+- an `environment` hook (procedural sky; `mesh.cu`, `tour.cu`).
+  Return the sky every time, and a bright disc that is also a light
+  only when `countEmit` is true, or a bounce that reaches it gets it
+  twice.
+
+With both, the hook decides what rays see and the map still lights
+the Scene; the hook may add `envRadiance(dir)` when `countEmit`.  A
+Scene with neither sees black outside (`cornell.cu`).
