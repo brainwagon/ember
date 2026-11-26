@@ -19,7 +19,8 @@
 //                                                (m.light(groups, weight, near): the Scene fills in what they
 //                                                look like in frame()), m.glow(group, mat) to put a glowing
 //                                                material in a --lights group, m.grid (the near-light grid:
-//                                                lights with near = true must not move) 
+//                                                lights with near = true must not move), m.envMap(path, scale,
+//                                                rotationY) for an HDRI Environment (below).
 //                                                A sphere with light >= 0 is the visible face of that light.
 //     void   instances(float t, std::vector<PlacedInst>& out);
 //                                                the moving parts at time t: {prototype name, object-to-world}.
@@ -32,7 +33,7 @@
 //     static constexpr float shutter;            seconds open; default half a frame
 //     void   frame(float t, Frame& f);           per frame, once: animate f.mats (a copy of m.mats; look names up
 //                                                with f.model.M(name)) and f.lights (one per m.light, all zero;
-//                                                set them with sphereLight/dirLight/spot), set the Scene
+//                                                set them with sphereLight/dirLight/quadLight/spot), set the Scene
 //                                                parameters with f.params(your struct), and f.haze(light, sigma) for each
 //                                                spot light whose beam shows (a Haze: types.h), and f.look (grain,
 //                                                bloom, colour cast).
@@ -41,6 +42,26 @@
 //     float  exposure(float t);                  multiplies --exposure (default 1)
 //     float  fade(float t);                      0 black .. 1 (default 1)
 //     void   options(Cli& cli);                  register the Scene's own --options and commands
+//
+// Lights.  sphereLight (a ball with radiance L; spot() makes it a cone), dirLight (a distant disc, the sun) and
+// quadLight (a rectangle: a centre and two edge vectors, one- or two-sided).  Each is sampled directly (resampled
+// importance sampling over candidates picked by power) and is an emitter a ray can see.  Counting follows one rule,
+// so nothing is counted twice or missed: a camera ray, or one that has only been mirrored, refracted or passed
+// through (a delta event), counts the emitter it hits; a ray that scattered off a diffuse or glossy surface does
+// not, because light sampling at that surface already covers it.  A sphere light is seen as a sphere with
+// Sph.light >= 0 (the Scene places it); a quad light is not geometry: rays test it directly, it casts no shadow, and
+// the back of a one-sided one is not there.  Both are in the Light groups the Scene gave them.
+//
+// The Environment.  Rays that leave the geometry see the Scene's `environment` hook (kernel.cuh) if it has one,
+// else the map of m.envMap(path, scale, rotationY): an equirectangular .exr (tinyexr) or Radiance .hdr (stb), linear
+// rgb times scale.  Orientation, y up: the middle of the image looks along -z, u grows towards +x (seen from inside, the
+// picture is not mirrored), the top row is straight up, and rotationY (radians, anticlockwise from above) turns the sky.
+// With a hook the hook decides what rays see, and the map still lights the Scene: the hook may add the map to
+// what it returns with envRadiance(dir), only when its countEmit argument is true (as for any light that is sampled
+// directly).  The map is a light: picked by its mean radiance among the others, then sampled half by luminance x
+// sin(theta) (a 2D CDF built on the host) and half by the BSDF, which are weighed against each other (balance
+// heuristic), so a sun in the sky casts a sharp shadow and glossy surfaces reflect the sky without noise.  A ray that
+// scattered on and misses does not count it (the rule above).  --lights keeps it with the group "env" or "emit".
 //
 // The command line (see Cli::usage for the list) is owned by Ember; a Scene adds to it with cli.opt (a
 // value or a flag) and cli.command (runs after build(), then the program exits).
@@ -52,6 +73,7 @@
 //          .pfm  the same as 32-bit float PFM
 //   --hdr, --nrm  .exr or .pfm (anything but .exr, .png is a .pfm); .png is an 8-bit preview (--hdr: sRGB of the
 //          radiance clamped to 0..1; --nrm: n / 2 + 1/2)
+// Environment maps, m.envMap(file): .exr (half or float) or Radiance .hdr, float rgb, top row first.
 // Image textures, m.texture(file): .png, .jpg (stb_image) or binary .ppm; 8-bit sRGB texels, row 0 at the top
 // (a P_IMAGE pattern reads uv with v = 1 at the top).  Meshes: ember/mesh_io.h loads and saves OBJ and PLY on
 // the toolkit's Mesh; examples/mesh.cu shows both.
@@ -179,7 +201,7 @@ struct Cli {
     opt("--hdr", "PATH", "also write linear radiance x exposure, before bloom and tone mapping: .exr (half float), .pfm, or .png (8-bit sRGB preview)", [&](const char* v) { A.hdr = v; });
     opt("--nrm", "PATH", "also write the first-hit shading normals: .exr (half float), .pfm, or .png (n/2 + 1/2)", [&](const char* v) { A.nrm = v; });
     opt("--seed", "N", "offset the path-sampling seed (0)", [&](const char* v) { A.seed = (unsigned)strtoul(v, nullptr, 10); });
-    opt("--lights", "G1,G2,...", "keep only these light groups (the Scene's names, or indices and ranges a-b); emit: every other glowing material and the Environment", [&](const char* v) { A.lights = v; });
+    opt("--lights", "G1,G2,...", "keep only these light groups (the Scene's names, or indices and ranges a-b); emit: every other glowing material and the Environment; env: the Environment map alone", [&](const char* v) { A.lights = v; });
     opt("--matmask", "NAME", "render material NAME as a flat emitter on black: a pixel-coverage mask", [&](const char* v) { A.maskMat = v; });
     opt("--help", "", "this list", [&](const char*) {});
   }

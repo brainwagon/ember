@@ -24,6 +24,10 @@ own shading code reads, such as how hard it is snowing.
 What a ray that leaves the Scene's geometry sees.
 _Avoid_: sky, background
 
+**Environment map**:
+An image of radiance all around (an equirectangular HDRI) that a Scene
+can use as its Environment; it is also a light.
+
 **Pattern**:
 A procedural texture that varies a material across a surface.
 Generic Patterns belong to Ember; a Scene may add its own.

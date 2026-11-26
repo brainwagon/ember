@@ -12,12 +12,16 @@ a toy train round a lit tree); see `docs/adr/0001`.
 - Unidirectional path tracing; two-level BVH (binned SAH, collapsed
   to 4-wide) with per-instance motion blur.
 - Many-light sampling: resampled importance sampling over candidates
-  drawn by power and from a grid of nearby lights.
+  drawn by power and from a grid of nearby lights.  Sphere, spot,
+  distant and rectangular (quad) lights.
+- HDRI Environment: an equirectangular `.exr` or `.hdr`, sampled by
+  luminance and by the BSDF; rays that miss see it.
 - Thin lens with hexagonal bokeh; Haze in spot light cones.
 - GGX plastic and metal, glass, thin glass, translucent sheets,
   velvet, emitters; procedural and image Patterns.
 - Files: OBJ and PLY meshes in and out, .png and .jpg textures,
-  .png, .exr (half float) and .pfm output (`examples/`).
+  .png, .exr (half float) and .pfm output; .exr and .hdr
+  Environment maps (`examples/`).
 - Denoising (edge-aware a-trous, or Intel Open Image Denoise), bloom,
   ACES tone curve.
 
