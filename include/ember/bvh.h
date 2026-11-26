@@ -4,6 +4,8 @@
 #include <vector>
 #include <algorithm>
 #include <cfloat>
+#include <cstdio>
+#include <cstdlib>
 
 struct BuildBox { V3 lo, hi; };
 inline float area(V3 lo, V3 hi) { V3 d = hi - lo; if (d.x < 0) return 0; return 2 * (d.x * d.y + d.y * d.z + d.z * d.x); }
@@ -74,4 +76,45 @@ inline void buildBVH(const std::vector<BuildBox>& boxes, std::vector<int>& order
     stack.push_back({L, j.first, mid - j.first});
     stack.push_back({L + 1, mid, j.first + j.count - mid});
   }
+}
+
+// Collapse the binary BVH below bin[root] into 4-wide nodes appended to `out`: each node takes its
+// children's children, always opening the inner child of largest surface area, until it has four.
+// Leaves must already hold absolute primitive offsets. Returns the index of the new root; `need` is the
+// deepest the GPU traversal stack can grow below it (each node visited pushes at most its slots - 1).
+inline int collapseBVH4(const std::vector<Node>& bin, int root, std::vector<Node4>& out, int& need) {
+  int idx = (int)out.size();
+  out.push_back(Node4{});
+  int kids[4], nk = 0;
+  if (bin[root].count > 0) kids[nk++] = root;
+  else { kids[nk++] = bin[root].left; kids[nk++] = bin[root].left + 1; }
+  while (nk < 4) {
+    int best = -1; float ba = -1;
+    for (int i = 0; i < nk; i++) {
+      const Node& c = bin[kids[i]];
+      if (c.count == 0) { float a = area(c.bmin, c.bmax); if (a > ba) { ba = a; best = i; } }
+    }
+    if (best < 0) break;
+    int ni = kids[best];
+    kids[best] = bin[ni].left; kids[nk++] = bin[ni].left + 1;
+  }
+  Node4 nd; int sub = 0;
+  for (int i = 0; i < 4; i++) {
+    if (i >= nk) {
+      nd.lox[i] = nd.loy[i] = nd.loz[i] = 1e30f; nd.hix[i] = nd.hiy[i] = nd.hiz[i] = -1e30f;
+      nd.child[i] = N4_EMPTY; continue;
+    }
+    const Node& c = bin[kids[i]];
+    nd.lox[i] = c.bmin.x; nd.loy[i] = c.bmin.y; nd.loz[i] = c.bmin.z;
+    nd.hix[i] = c.bmax.x; nd.hiy[i] = c.bmax.y; nd.hiz[i] = c.bmax.z;
+    if (c.count > 0) {
+      if (c.count > N4_LEAFMAX || c.left >= (1 << 27)) { fprintf(stderr, "BVH4: leaf of %d at %d does not fit\n", c.count, c.left); exit(1); }
+      nd.child[i] = leafRef(c.left, c.count);
+    } else {
+      int n2; nd.child[i] = collapseBVH4(bin, kids[i], out, n2); sub = std::max(sub, n2);
+    }
+  }
+  out[idx] = nd;
+  need = nk - 1 + sub;
+  return idx;
 }

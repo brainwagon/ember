@@ -2,8 +2,17 @@
 #pragma once
 #include "vec.h"
 
-struct Node { V3 bmin; int left; V3 bmax; int count; };  // count>0: leaf, left = first prim
-struct Tri { V3 v0, e1, e2; };
+struct Node { V3 bmin; int left; V3 bmax; int count; };  // binary build node. count>0: leaf, left = first prim
+// 4-wide BVH node, as traversed on the GPU: the four child boxes by axis (seven 16-byte loads).
+// child[i] >= 0: an inner node; N4_EMPTY: an unused slot; otherwise a leaf, leafRef(first, count).
+struct alignas(16) Node4 { float lox[4], hix[4], loy[4], hiy[4], loz[4], hiz[4]; int child[4]; };
+constexpr int N4_EMPTY = -2147483647 - 1;
+constexpr int N4_LEAFMAX = 16;   // primitives per leaf (4 bits of the leaf reference)
+HD int leafRef(int first, int count) { return ~((first << 4) | (count - 1)); }
+// triangle: three 16-byte loads. flags bit 0: its material may let light through (glass, lit windows,
+// porcelain, flames, figures in windows), so a shadow ray must look it up; otherwise the triangle is opaque
+enum TriFlags { TF_SHADOWMAT = 1 };
+struct alignas(16) Tri { V3 v0; int flags; V3 e1; float pad1; V3 e2; float pad2; };
 struct TriS { V3 n0, n1, n2; float u0, v0, u1, v1, u2, v2; int mat; int pad; };
 struct Sph { V3 c; float r; int mat; int light; };     // light: index in light list or -1
 struct Blas { int node; int type; int pad0, pad1; };    // type 0 triangles, 1 spheres
@@ -30,8 +39,8 @@ struct Light {
 
 struct Cam { V3 o, u, v, w; };  // w forward, u right, v up (scaled by tan(fov/2), aspect)
 struct Params {
-  const Node* nodes; const Tri* tris; const TriS* tris_s; const Sph* sphs; const Blas* blas;
-  const Inst* inst; const Node* tlas; const int* tlasIdx; const Mat* mats; const Light* lights; const float* lightCdf;
+  const Node4* nodes; const Tri* tris; const TriS* tris_s; const Sph* sphs; const Blas* blas;
+  const Inst* inst; const Node4* tlas; const int* tlasIdx; const Mat* mats; const Light* lights; const float* lightCdf;
   int nLights; int W, H; int spp; int sampleBase; unsigned frameSeed; int maxDepth; int debug;
   Cam cam0, cam1; float aperture, focus; float time0, shutter;
   float4* accA;   // denoisable radiance (rgb) + sample count

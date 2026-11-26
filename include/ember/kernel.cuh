@@ -36,15 +36,6 @@ __device__ float fbm(V3 p, int oct) {
 struct Ray { V3 o, d; };
 struct Hit { float t; int inst, prim; float u, v; };
 
-__device__ __forceinline__ bool boxHit(V3 lo, V3 hi, V3 o, V3 id, float tmax, float& tn) {
-  float t0x = (lo.x - o.x) * id.x, t1x = (hi.x - o.x) * id.x;
-  float t0y = (lo.y - o.y) * id.y, t1y = (hi.y - o.y) * id.y;
-  float t0z = (lo.z - o.z) * id.z, t1z = (hi.z - o.z) * id.z;
-  float a = fmaxf(fmaxf(fminf(t0x, t1x), fminf(t0y, t1y)), fmaxf(fminf(t0z, t1z), 1e-5f));
-  float b = fminf(fminf(fmaxf(t0x, t1x), fmaxf(t0y, t1y)), fminf(fmaxf(t0z, t1z), tmax));
-  tn = a;
-  return a <= b;
-}
 __device__ __forceinline__ bool triHit(const Tri& T, V3 o, V3 d, float tmax, float& t, float& u, float& v) {
   V3 p = cross(d, T.e2);
   float det = dot(T.e1, p);
@@ -81,22 +72,70 @@ __device__ __forceinline__ float silMask(int m, float u, float v) {
   int x = min(H - 1, (int)(fminf(fmaxf(u, 0.f), 1.f) * H)), y = min(H - 1, (int)((1 - fminf(fmaxf(v, 0.f), 1.f)) * H));
   return P.texData[P.texOff[t] + y * P.texW[t] + (int)M.p0 * H + x].x * (1.0f / 255.0f);
 }
+// ---- 4-wide BVH traversal. A stack entry is a node index (>= 0) or a leaf reference (< 0, leafRef).
+#define BLAS_STACK 64
+#define TLAS_STACK 24
+// entry distance of one child box, or INF on a miss. nod = -o * id, so each slab is one fma
+__device__ __forceinline__ float slab(float lx, float hx, float ly, float hy, float lz, float hz, V3 id, V3 nod, float tmax) {
+  const float t0x = fmaf(lx, id.x, nod.x), t1x = fmaf(hx, id.x, nod.x);
+  const float t0y = fmaf(ly, id.y, nod.y), t1y = fmaf(hy, id.y, nod.y);
+  const float t0z = fmaf(lz, id.z, nod.z), t1z = fmaf(hz, id.z, nod.z);
+  const float a = fmaxf(fmaxf(fminf(t0x, t1x), fminf(t0y, t1y)), fmaxf(fminf(t0z, t1z), 1e-5f));
+  const float b = fminf(fminf(fmaxf(t0x, t1x), fmaxf(t0y, t1y)), fminf(fmaxf(t0z, t1z), tmax));
+  return a <= b ? a : INF;
+}
+#define CSWAP(i, j) if (t##j < t##i) { float tt = t##i; t##i = t##j; t##j = tt; int cc = c##i; c##i = c##j; c##j = cc; }
+// test the four children of node `ni` and descend: the nearest hit child (closest-hit mode sorts them;
+// shadow rays take any order) becomes `cur`, the others go on the stack, nearest on top.
+// Returns false when no child is hit (the caller pops).
+template <int MODE>
+__device__ __forceinline__ bool visit4(const Node4* nodes, int ni, V3 id, V3 nod, float tmax, int* stack, int& sp, int& cur) {
+  const float4* q = reinterpret_cast<const float4*>(nodes + ni);
+  const float4 lx = __ldg(q), hx = __ldg(q + 1), ly = __ldg(q + 2), hy = __ldg(q + 3), lz = __ldg(q + 4), hz = __ldg(q + 5);
+  const int4 ch = __ldg(reinterpret_cast<const int4*>(q + 6));
+  int c0 = ch.x, c1 = ch.y, c2 = ch.z, c3 = ch.w;
+  float t0 = c0 != N4_EMPTY ? slab(lx.x, hx.x, ly.x, hy.x, lz.x, hz.x, id, nod, tmax) : INF;
+  float t1 = c1 != N4_EMPTY ? slab(lx.y, hx.y, ly.y, hy.y, lz.y, hz.y, id, nod, tmax) : INF;
+  float t2 = c2 != N4_EMPTY ? slab(lx.z, hx.z, ly.z, hy.z, lz.z, hz.z, id, nod, tmax) : INF;
+  float t3 = c3 != N4_EMPTY ? slab(lx.w, hx.w, ly.w, hy.w, lz.w, hz.w, id, nod, tmax) : INF;
+  if (MODE == 0) { CSWAP(0, 1) CSWAP(2, 3) CSWAP(0, 2) CSWAP(1, 3) CSWAP(1, 2) }
+  bool have = false;
+  // farthest first: the last child taken is the nearest, and it is visited next
+  if (t3 < INF) { cur = c3; have = true; }
+  if (t2 < INF) { if (have) stack[sp++] = cur; cur = c2; have = true; }
+  if (t1 < INF) { if (have) stack[sp++] = cur; cur = c1; have = true; }
+  if (t0 < INF) { if (have) stack[sp++] = cur; cur = c0; have = true; }
+  return have;
+}
+#undef CSWAP
+__device__ __forceinline__ V3 safeInv(V3 d) {
+  return v3(1.0f / (fabsf(d.x) > 1e-12f ? d.x : 1e-12f), 1.0f / (fabsf(d.y) > 1e-12f ? d.y : 1e-12f), 1.0f / (fabsf(d.z) > 1e-12f ? d.z : 1e-12f));
+}
+__device__ __forceinline__ Tri loadTri(int i) {
+  const float4* q = reinterpret_cast<const float4*>(P.tris + i);
+  const float4 a = __ldg(q), b = __ldg(q + 1), c = __ldg(q + 2);
+  Tri T; T.v0 = v3(a.x, a.y, a.z); T.flags = __float_as_int(a.w); T.e1 = v3(b.x, b.y, b.z); T.e2 = v3(c.x, c.y, c.z); T.pad1 = T.pad2 = 0;
+  return T;
+}
 // traverse one BLAS in object space. mode 0: closest hit; mode 1: shadow (returns transmittance in T)
 template <int MODE>
 __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3& T) {
   const Blas B = P.blas[bi];
-  V3 id = v3(1.0f / (fabsf(d.x) > 1e-12f ? d.x : 1e-12f), 1.0f / (fabsf(d.y) > 1e-12f ? d.y : 1e-12f), 1.0f / (fabsf(d.z) > 1e-12f ? d.z : 1e-12f));
-  int stack[40]; int sp = 0; int ni = B.node; bool any = false;
+  const V3 id = safeInv(d), nod = v3(-o.x * id.x, -o.y * id.y, -o.z * id.z);
+  int stack[BLAS_STACK]; int sp = 0; int cur = B.node; bool any = false;
   while (true) {
-    const Node n = P.nodes[ni];
-    if (n.count > 0) {
-      for (int k = 0; k < n.count; k++) {
-        int pi = n.left + k; float t, u = 0, v = 0; bool hit;
-        if (B.type == 0) hit = triHit(P.tris[pi], o, d, tmax, t, u, v);
+    if (cur >= 0) {
+      if (visit4<MODE>(P.nodes, cur, id, nod, tmax, stack, sp, cur)) continue;
+    } else {
+      const int e = ~cur, first = e >> 4, count = (e & 15) + 1;
+      for (int pi = first; pi < first + count; pi++) {
+        float t, u = 0, v = 0; bool hit; int flags = TF_SHADOWMAT;
+        if (B.type == 0) { const Tri tr = loadTri(pi); flags = tr.flags; hit = triHit(tr, o, d, tmax, t, u, v); }
         else hit = sphHit(P.sphs[pi], o, d, tmax, t);
         if (!hit) continue;
         if (MODE == 0) { tmax = t; h.t = t; h.inst = inst; h.prim = pi; h.u = u; h.v = v; any = true; }
         else {
+          if (!(flags & TF_SHADOWMAT)) { T = v3(0); return true; }   // an opaque triangle
           int m = B.type == 0 ? P.tris_s[pi].mat : P.sphs[pi].mat;
           const Mat& M = P.mats[m];
           if (M.type == M_FLAME) continue;
@@ -114,45 +153,36 @@ __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3&
           T = v3(0); return true;
         }
       }
-      if (sp == 0) break;
-      ni = stack[--sp];
-      continue;
     }
-    float ta, tb;
-    const Node a = P.nodes[n.left], b = P.nodes[n.left + 1];
-    bool ha = boxHit(a.bmin, a.bmax, o, id, tmax, ta), hb = boxHit(b.bmin, b.bmax, o, id, tmax, tb);
-    if (ha && hb) { if (ta <= tb) { stack[sp++] = n.left + 1; ni = n.left; } else { stack[sp++] = n.left; ni = n.left + 1; } }
-    else if (ha) ni = n.left;
-    else if (hb) ni = n.left + 1;
-    else { if (sp == 0) break; ni = stack[--sp]; }
+    if (sp == 0) break;
+    cur = stack[--sp];
   }
   return any;
 }
+// the inverse transform of an instance at `time` (object space from world space)
+__device__ __forceinline__ M34 instInv(const Inst& I, float time) {
+  if (I.flags & 1) { float u = P.shutter > 0 ? fminf(fmaxf((time - P.time0) / P.shutter, 0.f), 1.f) : 0.f; return mlerp(I.i0, I.i1, u); }
+  return I.i0;
+}
 template <int MODE>
 __device__ bool traceAll(Ray r, float time, float tmax, Hit& h, V3& T) {
-  V3 id = v3(1.0f / (fabsf(r.d.x) > 1e-12f ? r.d.x : 1e-12f), 1.0f / (fabsf(r.d.y) > 1e-12f ? r.d.y : 1e-12f), 1.0f / (fabsf(r.d.z) > 1e-12f ? r.d.z : 1e-12f));
-  int stack[32]; int sp = 0; int ni = 0; bool any = false;
+  const V3 id = safeInv(r.d), nod = v3(-r.o.x * id.x, -r.o.y * id.y, -r.o.z * id.z);
+  int stack[TLAS_STACK]; int sp = 0; int cur = 0; bool any = false;
   while (true) {
-    const Node n = P.tlas[ni];
-    if (n.count > 0) {
-      for (int k = 0; k < n.count; k++) {
-        int ii = P.tlasIdx[n.left + k];
+    if (cur >= 0) {
+      if (visit4<MODE>(P.tlas, cur, id, nod, tmax, stack, sp, cur)) continue;
+    } else {
+      const int e = ~cur, first = e >> 4, count = (e & 15) + 1;
+      for (int k = first; k < first + count; k++) {
+        const int ii = P.tlasIdx[k];
         const Inst& I = P.inst[ii];
-        M34 F, Iv; instMats(I, time, F, Iv);
+        const M34 Iv = instInv(I, time);
         V3 o = xfP(Iv, r.o), d = xfV(Iv, r.d);
         if (traceBlas<MODE>(I.blas, o, d, tmax, h, ii, T)) { any = true; if (MODE == 1 && maxc(T) <= 0) return true; }
       }
-      if (sp == 0) break;
-      ni = stack[--sp];
-      continue;
     }
-    float ta, tb;
-    const Node a = P.tlas[n.left], b = P.tlas[n.left + 1];
-    bool ha = boxHit(a.bmin, a.bmax, r.o, id, tmax, ta), hb = boxHit(b.bmin, b.bmax, r.o, id, tmax, tb);
-    if (ha && hb) { if (ta <= tb) { stack[sp++] = n.left + 1; ni = n.left; } else { stack[sp++] = n.left; ni = n.left + 1; } }
-    else if (ha) ni = n.left;
-    else if (hb) ni = n.left + 1;
-    else { if (sp == 0) break; ni = stack[--sp]; }
+    if (sp == 0) break;
+    cur = stack[--sp];
   }
   return any;
 }
