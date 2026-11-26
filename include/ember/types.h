@@ -62,12 +62,20 @@ struct Mat {
   V3 e; float p2;   // emission
   int flags; float p4, p5, p6;   // MatFlags; three spare scalars
 };
-enum LightType { L_SPHERE = 0, L_DIR = 1 };
+// The light types.  A Scene makes them with sphereLight, dirLight and quadLight (run.h); L_ENV is Ember's own: the
+// Environment map of Model::envMap, appended after the Scene's lights.
+//   L_SPHERE  p centre, r radius, L radiance; sdir, cosOuter, cosInner make it a spot (cosOuter < -1: omni)
+//   L_DIR     p direction towards the light, r cos(half angle), L radiance
+//   L_QUAD    p centre, sdir and e2 the two edge vectors (full length: the quad spans p +- sdir/2 +- e2/2), L radiance.
+//             Its front is the side cross(sdir, e2) points to; twoSided also lights the back
+//   L_ENV     L the map's mean radiance (a stand-in for sampling it by power); the map itself is Params::env
+enum LightType { L_SPHERE = 0, L_DIR = 1, L_QUAD = 2, L_ENV = 3 };
 struct Light {
   V3 p; float r;        // position (or direction for L_DIR), radius (or cos of half-angle for L_DIR)
   V3 L; int type;       // radiance
-  V3 sdir; float cosOuter;  // spot axis; cosOuter < -1 means omni
-  float cosInner; float power; int pad0, pad1;
+  V3 sdir; float cosOuter;  // spot axis (L_QUAD: first edge); cosOuter < -1 means omni
+  float cosInner; float power; int pad0, pad1;   // pad0: the sphere primitive of the light's visible face, or -1
+  V3 e2; int twoSided;  // L_QUAD: second edge, and whether the back also emits
 };
 
 // a light's entry in the alias table for picking lights by power (Vose): column i keeps light i with
@@ -80,6 +88,15 @@ struct alignas(16) LightAlias { float q; int alias; float pdf; int pad; };
 // followed, in metres. Shadowing inside the beam is ignored.
 struct Haze { int light; float sigma, reach; };
 constexpr int MAX_HAZE = 4;
+constexpr int MAX_QUAD = 16;
+
+// The Environment map (Model::envMap): an equirectangular image of radiance, as float rgb, with a 2D CDF to
+// sample it by luminance x sin(theta).  Orientation (y up): the middle of the image looks along -z, u grows
+// towards +x (as seen from inside, the image is not mirrored), the top row is straight up (+y); `rot` turns the
+// sky about y (see envDir in kernel.cuh).  cdfRow[y * W + x]: the share of row y up to and including texel x
+// (its last is 1); cdfCol[y]: the share of rows up to and including y.  uniform: sample the sphere uniformly
+// instead (for tests only: it must give the same image, noisier).
+struct EnvMap { const float4* rgb; const float* cdfRow; const float* cdfCol; int W, H; float cr, sr, scale; int uniform; };
 
 // --debug N: what the picture shows instead of the finished render (post.cuh kDebug; names in run.h usage)
 enum DebugView { DBG_BEAUTY = 0, DBG_ALBEDO, DBG_NORMAL, DBG_DEPTH, DBG_EMISSION, DBG_LIGHTING, DBG_COUNT };
@@ -99,6 +116,8 @@ struct Params {
   // A Scene's Patterns may read them too (a mask atlas, say)
   const uchar4* texData; int nTex; int texOff[16], texW[16], texH[16];
   int nHaze; Haze haze[MAX_HAZE];   // the hazed spot lights this frame (Frame::haze in run.h)
+  int nQuad; int quad[MAX_QUAD];    // the L_QUAD lights, by index in `lights`: they are not geometry, so rays test them here
+  EnvMap env;                       // the Environment map (env.W = 0: none)
 };
 // store a Scene's parameter block in Params (host side)
 template <class S> void setSceneParams(Params& p, const S& s) {

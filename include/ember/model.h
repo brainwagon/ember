@@ -21,6 +21,11 @@ namespace ember {
 // by which lights are picked (1 = by luminance and size).  near: also a candidate in the near-light grid
 // (such a light must not move).
 struct LightDef { std::vector<std::string> groups; float weight = 1.0f; bool near = false; };
+// the Environment map: path (.exr or .hdr, equirectangular, y up: see EnvMap in types.h), a multiplier on its radiance,
+// turn about y in radians (positive turns the sky anticlockwise seen from above: +x towards -z), and weight (a
+// multiplier on the power by which it is picked among the lights).  uniform: sample the sphere uniformly instead of by
+// luminance (a test of the importance sampling; same image, noisier)
+struct EnvDef { std::string path; float scale = 1, rotY = 0, weight = 1; bool uniform = false; };
 // the near-light grid: cells of `cell` metres from `lo`, holding the K nearest near lights within `radius`
 struct NearGrid { V3 lo = {0, 0, 0}; float cell = 1; int nx = 1, ny = 1, nz = 1, K = 1; float radius = 0.35f; };
 }
@@ -34,6 +39,7 @@ struct Model {
   std::vector<std::string> texFiles;     // image textures (.png, .jpg, binary .ppm), P_IMAGE and Scene Patterns index them
   std::vector<ember::LightDef> lights;
   ember::NearGrid grid;
+  ember::EnvDef env;                     // the Environment map (env.path empty: none), see envMap()
   std::map<int, std::string> glowGroup;  // material -> the --lights group of its emission (default "emit")
 
   int M(const std::string& n) const { auto it = mid.find(n); if (it == mid.end()) { fprintf(stderr, "no material %s\n", n.c_str()); exit(1); } return it->second; }
@@ -46,5 +52,8 @@ struct Model {
     ember::LightDef d; for (const char* g : groups) d.groups.push_back(g); d.weight = weight; d.near = near;
     lights.push_back(d); return (int)lights.size() - 1;
   }
+  // an Environment map: what rays that miss see (unless the Scene has an `environment` hook: kernel.cuh), and a light
+  // sampled by luminance x sin(theta).  It is in the --lights groups "env" and "emit".  Loaded when the program runs
+  void envMap(const std::string& path, float scale = 1.0f, float rotationY = 0.0f) { env.path = path; env.scale = scale; env.rotY = rotationY; }
   void glow(const std::string& group, int mat) { glowGroup[mat] = group; }
 };

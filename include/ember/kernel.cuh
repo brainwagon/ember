@@ -12,6 +12,11 @@
 //                                                         surface (M_THIN or MF_SEETHRU) of a Scene
 //                                                         Pattern, e.g. where it is opaque (u, v: its uv)
 //   void surface(Surf& s, Rnd& R)                         last say on a hit before it is lit
+// A Scene that loads an Environment map (Model::envMap) can read it in `environment` with
+//   V3   envRadiance(V3 dir)   the map's radiance along world direction dir (times its scale; 0 if no map or --lights drops it)
+// With a map and no `environment` hook, rays that miss see the map.  With the hook, the hook wins what a ray sees;
+// the map still lights the Scene (it is a light, sampled like the others), so a hook that wants to show the map as
+// well adds envRadiance(r.d) only when countEmit is true, exactly as for any light that is sampled directly.
 // The Scene's parameters are a block it defines (at most sizeof(Params::scene) bytes), uploaded with
 // Params; the hooks read them with sceneParams<S>().
 #pragma once
@@ -514,8 +519,99 @@ __device__ __forceinline__ int powerPick(float u) {
   return x - i < e.x ? i : __float_as_int(e.y);
 }
 __device__ __forceinline__ float powerPdf(int i) { return __ldg(&P.lightAlias[i].pdf); }
+// ---- the Environment map (Params::env, types.h).  Directions go to the map's frame by turning about y by -rot.
+__device__ __forceinline__ V3 envToMap(V3 d) { return v3(P.env.cr * d.x - P.env.sr * d.z, d.y, P.env.sr * d.x + P.env.cr * d.z); }
+__device__ __forceinline__ V3 envToWorld(V3 m) { return v3(P.env.cr * m.x + P.env.sr * m.z, m.y, -P.env.sr * m.x + P.env.cr * m.z); }
+// radiance along world direction d: bilinear, wrapping across the seam (u) and clamped at the poles (v)
+__device__ __noinline__ V3 envRadiance(V3 d) {
+  const int W = P.env.W, H = P.env.H;
+  if (W == 0) return v3(0);
+  V3 m = envToMap(d);
+  float x = (0.5f + atan2f(m.x, -m.z) * (0.5f / PI)) * W - 0.5f, y = acosf(clampf(m.y, -1.f, 1.f)) * (1.0f / PI) * H - 0.5f;
+  float fx = floorf(x), fy = floorf(y); x -= fx; y -= fy;
+  int x0 = ((int)fx % W + W) % W, x1 = (x0 + 1) % W, y0 = min(max((int)fy, 0), H - 1), y1 = min(max((int)fy + 1, 0), H - 1);
+  auto t = [&](int i, int j) { float4 c = __ldg(P.env.rgb + j * W + i); return v3(c.x, c.y, c.z); };
+  return lerp(lerp(t(x0, y0), t(x1, y0), x), lerp(t(x0, y1), t(x1, y1), x), y) * P.env.scale;
+}
+// a direction by luminance x sin(theta): a row from the column CDF, then a texel from the row's CDF, then a point
+// inside the texel.  pdf is per unit solid angle: P(texel) * W * H / (2 pi^2 sin(theta)).  false: no usable sample
+__device__ __noinline__ bool envSample(Rnd& R, V3& wi, float& pdf, V3& Le) {
+  const int W = P.env.W, H = P.env.H;
+  float u1 = R.f(), u2 = R.f();
+  if (P.env.uniform) {
+    float ct = 1 - 2 * u1, st = sqrtf(fmaxf(0.f, 1 - ct * ct)), ph = 2 * PI * u2;
+    wi = v3(st * cosf(ph), ct, st * sinf(ph)); pdf = 1.0f / (4 * PI); Le = envRadiance(wi); return true;
+  }
+  int lo = 0, hi = H - 1;   // the first row whose cumulative share exceeds u1
+  while (lo < hi) { int mid = (lo + hi) >> 1; if (__ldg(P.env.cdfCol + mid) > u1) hi = mid; else lo = mid + 1; }
+  const int j = lo; const float c0 = j ? __ldg(P.env.cdfCol + j - 1) : 0.f, c1 = __ldg(P.env.cdfCol + j);
+  const float* row = P.env.cdfRow + (size_t)j * W;
+  lo = 0; hi = W - 1;
+  while (lo < hi) { int mid = (lo + hi) >> 1; if (__ldg(row + mid) > u2) hi = mid; else lo = mid + 1; }
+  const int i = lo; const float r0 = i ? __ldg(row + i - 1) : 0.f, r1 = __ldg(row + i);
+  float dv = fminf((u1 - c0) / (c1 - c0), 0.99999994f), du = fminf((u2 - r0) / (r1 - r0), 0.99999994f);
+  float th = (j + dv) * (PI / H), ph = ((i + du) / W - 0.5f) * (2 * PI);
+  float st = sinf(th);
+  if (!(st > 1e-6f) || !((c1 - c0) * (r1 - r0) > 0)) return false;
+  wi = envToWorld(v3(st * sinf(ph), cosf(th), -st * cosf(ph)));
+  pdf = (c1 - c0) * (r1 - r0) * W * H / (2 * PI * PI * st);
+  Le = envRadiance(wi);
+  return true;
+}
+
+// ---- quad lights (L_QUAD): emitters that are not geometry, so camera and bounce rays test them here (a quad light
+// has no shadow and nothing hides behind it).  The front is the side cross(edge1, edge2) points to; the back of a
+// one-sided quad is not there for any ray.  Returns the nearest quad light a ray meets before tq (else -1), and its t
+__device__ __noinline__ int quadHit(Ray r, float& tq) {
+  int best = -1;
+  for (int k = 0; k < P.nQuad; k++) {
+    const Light& L = P.lights[P.quad[k]];
+    if (maxc(L.L) <= 0) continue;
+    const V3 N = cross(L.sdir, L.e2); const float dn = dot(N, r.d), nn = dot(N, N);
+    if (fabsf(dn) < 1e-12f * sqrtf(nn) || (dn > 0 && !L.twoSided)) continue;
+    const float t = dot(N, L.p - r.o) / dn;
+    if (!(t > 1e-5f && t < tq)) continue;
+    const V3 x = r.o + r.d * t - L.p;
+    if (fabsf(dot(cross(x, L.e2), N)) > 0.5f * nn || fabsf(dot(cross(L.sdir, x), N)) > 0.5f * nn) continue;   // |a|, |b| <= 1/2
+    tq = t; best = P.quad[k];
+  }
+  return best;
+}
+// the target of a quad or the map for resampling: like the sphere's (cosine at the shading point x radiance x solid
+// angle), but the cosine is the best over the centre and the corners, so it is not zero while any of the quad is above the horizon
+__device__ __noinline__ float lightTargetX(const Light& L, V3 p, V3 n, bool twoSided) {
+  if (L.type == L_ENV) return lum(L.L) * PI;
+  const V3 N = cross(L.sdir, L.e2); const float A = len(N);
+  const V3 dv = L.p - p; const float d2 = dot(dv, dv);
+  const float fl = -dot(N, dv) / A;   // > 0: the point is in front of the quad
+  if ((fl <= 0 && !L.twoSided) || d2 < 1e-8f) return 0;
+  float c = -2.0f;
+  for (int k = 0; k < 5; k++) {
+    V3 q = dv + (k == 4 ? v3(0) : L.sdir * ((k & 1) ? 0.5f : -0.5f) + L.e2 * ((k & 2) ? 0.5f : -0.5f));
+    float ck = dot(n, q) * rsqrtf(dot(q, q) + 1e-12f); if (twoSided) ck = fabsf(ck);
+    c = fmaxf(c, ck);
+  }
+  const float om = fminf(A * fabsf(fl) * rsqrtf(d2) / d2, 2 * PI);
+  return fmaxf(c + 0.05f, 0.f) * lum(L.L) * om;
+}
+// a point on the quad (uniform by area) or a direction from the map; pdf per unit solid angle
+__device__ __noinline__ bool sampleLightX(const Light& L, V3 p, Rnd& R, V3& wi, float& pdfd, float& tmax, V3& Le) {
+  if (L.type == L_ENV) { tmax = INF; return envSample(R, wi, pdfd, Le); }
+  const V3 N = cross(L.sdir, L.e2); const float A = len(N);
+  const float a = R.f(), b = R.f();
+  const V3 dv = L.p + L.sdir * (a - 0.5f) + L.e2 * (b - 0.5f) - p; const float d2 = dot(dv, dv), d = sqrtf(d2);
+  if (d < 1e-4f) return false;
+  wi = dv / d;
+  float cl = -dot(N, wi) / A;
+  if (cl <= 0 && !L.twoSided) return false;
+  cl = fabsf(cl);
+  if (cl < 1e-6f) return false;
+  pdfd = d2 / (cl * A); tmax = d * 0.999f; Le = L.L;
+  return true;
+}
 __device__ float lightTarget(const Light& L, V3 p, V3 n, bool twoSided) {
   if (L.type == L_DIR) { float c = dot(n, L.p); if (twoSided) c = fabsf(c); return fmaxf(c, 0.f) * lum(L.L) * 2 * PI * (1 - L.r); }
+  if (L.type >= L_QUAD) return lightTargetX(L, p, n, twoSided);
   V3 dv = L.p - p; float d2 = dot(dv, dv);
   if (d2 < L.r * L.r * 1.0001f) return 0;
   float id = rsqrtf(d2); V3 w = dv * id;
@@ -568,6 +664,8 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
     wi = t * (st * cosf(ph)) + b * (st * sinf(ph)) + L.p * ct;
     pdfd = 1.0f / (2 * PI * (1 - cmax));
     tmax = INF;
+  } else if (L.type >= L_QUAD) {
+    if (!sampleLightX(L, p, R, wi, pdfd, tmax, Le)) return v3(0);
   } else {
     V3 dv = L.p - p; float d2 = dot(dv, dv), d = sqrtf(d2);
     if (d <= L.r) return v3(0);
@@ -632,9 +730,21 @@ __global__ void renderKernel() {
       Hit h;
       bool hitAny = trace<SC>(r, time, h);
       if (passes == 0 && P.nHaze > 0) LB += T * hazeAll(r, hitAny ? h.t : INF, R, time);
+      if (P.nQuad) {   // a quad light nearer than the geometry: an emitter that ends the path, counted like a sphere light's face
+        float tq = hitAny ? h.t : INF; int ql = quadHit(r, tq);
+        if (ql >= 0) {
+          if (passes == 0) depth = tq;
+          if (countEmit) { if (diffuseSeen) LA += T * P.lights[ql].L; else LB += T * P.lights[ql].L; }
+          if (!diffuseSeen && bounce == 0) { alb = v3(1); V3 qn = norm(cross(P.lights[ql].sdir, P.lights[ql].e2)); nrm = dot(qn, r.d) > 0 ? -qn : qn; }
+          break;
+        }
+      }
       if (!hitAny) {
         if constexpr (has_environment<SC>::value) {
           V3 env = SC::environment(r, time, countEmit);
+          if (diffuseSeen) LA += T * env; else LB += T * env;
+        } else if (P.env.W && countEmit) {   // the map is sampled as a light, so a ray that scattered on does not count it
+          V3 env = envRadiance(r.d);
           if (diffuseSeen) LA += T * env; else LB += T * env;
         }
         break;

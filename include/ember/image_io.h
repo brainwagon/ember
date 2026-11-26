@@ -3,6 +3,7 @@
 // includes this, so each implementation is built exactly once there.  Do not define the *_IMPLEMENTATION
 // macros of stb_image, stb_image_write or tinyexr anywhere else: include this header instead.
 //   loadTexture   .png .jpg (stb_image) and binary .ppm -> 8-bit rgb, row 0 at the top
+//   loadHDRI      .exr (tinyexr) or Radiance .hdr (stbi_loadf) -> linear float rgb, top row first
 //   writePNG      8-bit rgb, top row first
 //   writeEXR      linear float rgb, top row first, stored as half floats (ZIP)
 // tinyexr takes its zlib from stb (TINYEXR_USE_STB_ZLIB), so there is no separate miniz.
@@ -51,6 +52,24 @@ inline bool loadTexture(const std::string& path, int& w, int& h, std::vector<uns
   int n; unsigned char* p = stbi_load(path.c_str(), &w, &h, &n, 3);
   if (!p) return false;
   rgb.assign(p, p + (size_t)w * h * 3); stbi_image_free(p); return true;
+}
+// linear float rgb, w*h*3, top row first; negative and non-finite values become 0
+inline bool loadHDRI(const std::string& path, int& w, int& h, std::vector<float>& rgb) {
+  const float* src = nullptr; float* exr = nullptr; float* hdr = nullptr; int stride = 3;
+  if (hasExt(path, ".exr")) {
+    const char* err = nullptr;
+    if (LoadEXR(&exr, &w, &h, path.c_str(), &err) != TINYEXR_SUCCESS) { fprintf(stderr, "cannot read %s: %s\n", path.c_str(), err ? err : "?"); if (err) FreeEXRErrorMessage(err); return false; }
+    src = exr; stride = 4;   // LoadEXR gives rgba
+  } else {
+    int n; hdr = stbi_loadf(path.c_str(), &w, &h, &n, 3);
+    if (!hdr) { fprintf(stderr, "cannot read %s: %s\n", path.c_str(), stbi_failure_reason()); return false; }
+    src = hdr;
+  }
+  rgb.resize((size_t)w * h * 3);
+  for (size_t i = 0; i < (size_t)w * h; i++) for (int c = 0; c < 3; c++) { float v = src[i * stride + c]; rgb[i * 3 + c] = v > 0 && v < 3e38f ? v : 0.0f; }
+  if (exr) free(exr);
+  if (hdr) stbi_image_free(hdr);
+  return true;
 }
 inline bool writePNG(const std::string& path, const unsigned char* rgb, int w, int h) {
   if (!stbi_write_png(path.c_str(), w, h, 3, rgb, w * 3)) { fprintf(stderr, "cannot write %s\n", path.c_str()); return false; }

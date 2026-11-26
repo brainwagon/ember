@@ -83,6 +83,10 @@ namespace ember {
 // Lights as a Scene's frame() sets them
 inline Light sphereLight(V3 p, float r, V3 L) { Light l{}; l.p = p; l.r = r; l.L = L; l.type = L_SPHERE; l.cosOuter = -2; l.pad0 = -1; return l; }
 inline Light dirLight(V3 dir, float halfAngle, V3 L) { Light l{}; l.p = dir; l.r = cosf(halfAngle); l.L = L; l.type = L_DIR; l.cosOuter = -2; l.pad0 = -1; return l; }
+// a rectangular area light: centre, the two edge vectors (full length: it spans c +- e1/2 +- e2/2) and radiance.  It
+// emits from the side cross(e1, e2) points to; twoSided also from the back.  Not geometry: camera and bounce rays see
+// its radiance (a quad light facing them), shadow rays and other surfaces ignore it
+inline Light quadLight(V3 c, V3 e1, V3 e2, V3 L, bool twoSided = false) { Light l{}; l.p = c; l.sdir = e1; l.e2 = e2; l.L = L; l.type = L_QUAD; l.cosOuter = -2; l.pad0 = -1; l.twoSided = twoSided; return l; }
 inline Light& spot(Light& l, V3 axis, float outer, float inner) { l.sdir = axis; l.cosOuter = cosf(outer); l.cosInner = cosf(inner); return l; }
 
 // is `name` in the comma list `set` (names, light indices or ranges "a-b" of them; idx < 0: no index)
@@ -251,6 +255,43 @@ inline std::vector<LightAlias> buildAlias(const std::vector<float>& w, float tot
   return t;
 }
 
+// The Environment map on the host: the image as float4, and the CDFs envSample (kernel.cuh) walks.  A texel's weight is
+// its luminance blurred over 3x3 (so it stays above zero wherever the bilinear lookup can) times sin(theta) of its row.
+// meanLum: the radiance averaged over the sphere (before the scale)
+struct EnvHost { std::vector<float4> rgb; std::vector<float> cdfRow, cdfCol; int W = 0, H = 0; float meanLum = 0; };
+inline bool buildEnv(const std::string& path, EnvHost& e) {
+  std::vector<float> px; if (!loadHDRI(path, e.W, e.H, px)) return false;
+  const int W = e.W, H = e.H;
+  e.rgb.resize((size_t)W * H); std::vector<float> lm((size_t)W * H);
+  for (size_t i = 0; i < (size_t)W * H; i++) { e.rgb[i] = make_float4(px[i * 3], px[i * 3 + 1], px[i * 3 + 2], 0); lm[i] = lum(v3(px[i * 3], px[i * 3 + 1], px[i * 3 + 2])); }
+  std::vector<double> rowSum(H); double mean = 0, sinSum = 0;
+  e.cdfRow.resize((size_t)W * H); e.cdfCol.resize(H);
+  std::vector<double> w(W);
+  for (int y = 0; y < H; y++) {
+    const double sn = sin(M_PI * (y + 0.5) / H);
+    for (int x = 0; x < W; x++) {
+      double b = 0;
+      for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) b += lm[(size_t)std::min(std::max(y + dy, 0), H - 1) * W + (x + dx + W) % W];
+      w[x] = b / 9 * sn; mean += lm[(size_t)y * W + x] * sn;
+    }
+    sinSum += sn * W;
+    double acc = 0; for (int x = 0; x < W; x++) acc += w[x];
+    rowSum[y] = acc;
+    // a black row still gets a CDF: it is never picked, since its column share is 0
+    double run = 0;
+    for (int x = 0; x < W; x++) { run += w[x]; e.cdfRow[(size_t)y * W + x] = acc > 0 ? (float)(run / acc) : (float)(x + 1) / W; }
+    e.cdfRow[(size_t)y * W + W - 1] = 1.0f;
+  }
+  double tot = 0; for (double r : rowSum) tot += r;
+  if (tot <= 0) {   // an all-black map: sample it uniformly (it contributes nothing either way)
+    for (int y = 0; y < H; y++) rowSum[y] = std::sin(M_PI * (y + 0.5) / H); tot = 0; for (double r : rowSum) tot += r;
+  }
+  double run = 0; for (int y = 0; y < H; y++) { run += rowSum[y]; e.cdfCol[y] = (float)(run / tot); }
+  e.cdfCol[H - 1] = 1.0f;
+  e.meanLum = (float)(mean / sinSum);
+  return true;
+}
+
 // ------------------------------------------------------------------ files
 inline std::string numbered(const std::string& pat, int f) { char b[1024]; snprintf(b, sizeof b, pat.c_str(), f); return b; }
 inline bool endsWith(const std::string& s, const char* e) { size_t n = strlen(e); return s.size() >= n && !strcasecmp(s.c_str() + s.size() - n, e); }
@@ -343,6 +384,15 @@ int run(int argc, char** argv) {
   // ---- lights: the near-light grid of the lights flagged near (built from their positions at the first frame)
   const int nL = (int)model.lights.size();
   Params P0{};
+  // ---- the Environment map, if the Scene loads one: one more light, after the Scene's own
+  EnvHost envH; const bool hasEnv = !model.env.path.empty();
+  if (hasEnv) {
+    if (!buildEnv(model.env.path, envH)) return 1;
+    P0.env.W = envH.W; P0.env.H = envH.H; P0.env.rgb = upload(envH.rgb); P0.env.cdfRow = upload(envH.cdfRow); P0.env.cdfCol = upload(envH.cdfCol);
+    P0.env.cr = cosf(model.env.rotY); P0.env.sr = sinf(model.env.rotY); P0.env.uniform = model.env.uniform;
+    fprintf(stderr, "environment map: %s %dx%d (%.1f MB), mean radiance %.4g\n", model.env.path.c_str(), envH.W, envH.H, envH.rgb.size() * 16 / 1e6, envH.meanLum * model.env.scale);
+  }
+  const int nLt = nL + (hasEnv ? 1 : 0);
   // ---- image textures (.png, .jpg, binary .ppm), packed into one device buffer
   {
     std::vector<uchar4> tex;
@@ -358,8 +408,8 @@ int run(int argc, char** argv) {
   }
   P0.nodes = upload(acc.nodes4); P0.tris = upload(acc.tris); P0.tris_s = upload(acc.triS); P0.sphs = upload(acc.sph); P0.blas = upload(acc.blas);
   Mat* dMats; EMBER_CK(cudaMalloc(&dMats, std::max<size_t>(1, model.mats.size()) * sizeof(Mat)));
-  Light* dLights; EMBER_CK(cudaMalloc(&dLights, std::max(1, nL) * sizeof(Light)));
-  LightAlias* dAlias; EMBER_CK(cudaMalloc(&dAlias, std::max(1, nL) * sizeof(LightAlias)));
+  Light* dLights; EMBER_CK(cudaMalloc(&dLights, std::max(1, nLt) * sizeof(Light)));
+  LightAlias* dAlias; EMBER_CK(cudaMalloc(&dAlias, std::max(1, nLt) * sizeof(LightAlias)));
   const int MAX_INST = 256;
   Inst* dInst; EMBER_CK(cudaMalloc(&dInst, MAX_INST * sizeof(Inst)));
   Node4* dTlas; EMBER_CK(cudaMalloc(&dTlas, 2 * MAX_INST * sizeof(Node4)));
@@ -478,23 +528,36 @@ int run(int argc, char** argv) {
         int n = 0; for (int k = 0; k < Kc; k++) if (sc[k].first < ng.radius * ng.radius) gIdx[cell * lg.K + n++] = sc[k].second;
         gCnt[cell] = n;
       }
-      lg.maskWords = (nL + 31) / 32;
+      lg.maskWords = (nLt + 31) / 32;
       std::vector<unsigned> gMask(ncell * lg.maskWords, 0u);
       for (int c = 0; c < ncell; c++) for (int k = 0; k < gCnt[c]; k++) { int li = gIdx[c * lg.K + k]; gMask[c * lg.maskWords + (li >> 5)] |= 1u << (li & 31); }
       lg.idx = upload(gIdx); lg.cnt = upload(gCnt); lg.mask = upload(gMask);
       EMBER_CK(cudaMemcpyToSymbol(G, &lg, sizeof(lg)));
     }
-    // ---- lights: picked by power (luminance x area, or a direction's fixed share), times the light's weight
-    std::vector<float> pw(nL); float tot = 0;
-    for (int i = 0; i < nL; i++) {
-      Light& l = fr.lights[i];
-      float w = l.type == L_DIR ? (maxc(l.L) > 0 ? 6.0f : 0.0f) : lum(l.L) * l.r * l.r * 4000.0f;
-      w *= model.lights[i].weight;
+    // ---- lights: picked by power (luminance x area, or a direction's fixed share), times the light's weight.  A quad
+    // light's power is its radiance x area x pi (x 2 if two-sided), on the same scale as a sphere light's; the map is
+    // picked by its mean radiance (what a point sees of it is about pi times that)
+    std::vector<Light> all = fr.lights;
+    if (hasEnv) {
+      Light e{}; e.type = L_ENV; e.cosOuter = -2; e.pad0 = -1;
+      const bool on = fr.on("env") || fr.on("emit");   // --lights keeps the map with "env" or "emit"
+      e.L = v3(on ? envH.meanLum * model.env.scale : 0.0f); P0.env.scale = on ? model.env.scale : 0.0f;
+      all.push_back(e);
+    }
+    for (Light& l : all) if (l.type == L_QUAD && !(len(cross(l.sdir, l.e2)) > 0)) l.L = v3(0);   // a degenerate quad shines nowhere
+    std::vector<float> pw(nLt); float tot = 0;
+    for (int i = 0; i < nLt; i++) {
+      Light& l = all[i];
+      float w = l.type == L_DIR ? (maxc(l.L) > 0 ? 6.0f : 0.0f)
+              : l.type == L_QUAD ? lum(l.L) * len(cross(l.sdir, l.e2)) * (l.twoSided ? 2.0f : 1.0f) * (4000.0f / (4 * PI))
+              : l.type == L_ENV ? lum(l.L) * 4000.0f * model.env.weight
+              : lum(l.L) * l.r * l.r * 4000.0f;
+      if (i < nL) w *= model.lights[i].weight;
       l.power = w; pw[i] = w; tot += w;
     }
-    if (tot <= 0) { for (auto& w : pw) w = 1; tot = (float)nL; }   // all lights off (diagnostics)
+    if (tot <= 0) { for (auto& w : pw) w = 1; tot = (float)nLt; }   // all lights off (diagnostics)
     std::vector<LightAlias> alias = buildAlias(pw, tot);
-    if (nL) { EMBER_CK(cudaMemcpy(dLights, fr.lights.data(), nL * sizeof(Light), cudaMemcpyHostToDevice)); EMBER_CK(cudaMemcpy(dAlias, alias.data(), nL * sizeof(LightAlias), cudaMemcpyHostToDevice)); }
+    if (nLt) { EMBER_CK(cudaMemcpy(dLights, all.data(), nLt * sizeof(Light), cudaMemcpyHostToDevice)); EMBER_CK(cudaMemcpy(dAlias, alias.data(), nLt * sizeof(LightAlias), cudaMemcpyHostToDevice)); }
     // ---- camera
     Camera c0 = scene.camera(t), c1 = scene.camera(t + shutter);
     if (A.camOverride) { c0 = c1 = Camera{A.cp, A.ct, A.fov, 0, len(A.ct - A.cp)}; if (A.aperture > 0) c0.aperture = c1.aperture = A.aperture; }
@@ -503,12 +566,16 @@ int run(int argc, char** argv) {
       float th = tanf(c.fov * 0.5f * PI / 180.0f);
       C.o = c.pos; C.w = fw; C.u = rt * (th * W / H); C.v = upv * th; return C; };
     Params p = P0;
-    p.mats = dMats; p.lights = dLights; p.lightAlias = dAlias; p.nLights = nL; p.inst = dInst; p.tlas = dTlas; p.tlasIdx = dTlasIdx;
+    p.mats = dMats; p.lights = dLights; p.lightAlias = dAlias; p.nLights = nLt; p.inst = dInst; p.tlas = dTlas; p.tlasIdx = dTlasIdx;
     p.W = W; p.H = H; p.cam0 = mk(c0); p.cam1 = mk(c1); p.aperture = c0.aperture; p.focus = c0.focus; p.time0 = t; p.shutter = shutter;
-    p.nHaze = 0;
+    p.nHaze = 0; p.nQuad = 0; p.env = P0.env;
+    for (int i = 0; i < nL; i++) if (all[i].type == L_QUAD && maxc(all[i].L) > 0) {
+      if (p.nQuad == MAX_QUAD) { fprintf(stderr, "more than %d quad lights\n", MAX_QUAD); return 1; }
+      p.quad[p.nQuad++] = i;
+    }
     for (const Haze& h : fr.hazes) {
       if (h.sigma <= 0) continue;
-      if (h.light < 0 || h.light >= nL || fr.lights[h.light].cosOuter < -1) { fprintf(stderr, "haze on light %d: not a spot light, ignored\n", h.light); continue; }
+      if (h.light < 0 || h.light >= nL || fr.lights[h.light].type != L_SPHERE || fr.lights[h.light].cosOuter < -1) { fprintf(stderr, "haze on light %d: not a spot light, ignored\n", h.light); continue; }
       if (p.nHaze == MAX_HAZE) { fprintf(stderr, "more than %d hazed lights\n", MAX_HAZE); return 1; }
       p.haze[p.nHaze++] = h;
     }
