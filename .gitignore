@@ -1,0 +1,6 @@
+# built Scenes and renders
+*.ppm
+*.pfm
+*.png
+*.exr
+/out/

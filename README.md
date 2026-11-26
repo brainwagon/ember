@@ -1,0 +1,32 @@
+# Ember
+
+A path tracer for NVIDIA GPUs (CUDA, no OptiX), written as a header
+library.  A Scene is C++: geometry from the Modelling toolkit,
+materials, named lights, a camera and motion over time.  Each Scene
+builds into its own program, which renders stills and frame ranges
+from a standard command line.
+
+Extracted from the renderer of a 60-second film (*Christmas Eve*,
+a toy train round a lit tree); see `docs/adr/0001`.
+
+- Unidirectional path tracing; two-level BVH (binned SAH, collapsed
+  to 4-wide) with per-instance motion blur.
+- Many-light sampling: resampled importance sampling over candidates
+  drawn by power and from a grid of nearby lights.
+- Thin lens with hexagonal bokeh; Haze in spot light cones.
+- GGX plastic and metal, glass, thin glass, translucent sheets,
+  velvet, emitters; procedural and image Patterns.
+- Denoising (edge-aware a-trous, or Intel Open Image Denoise), bloom,
+  ACES tone curve.
+
+## Build and run
+
+    bin/ember-build myscene.cu -o myscene     # --arch sm_89 by default
+    ./myscene --help
+    ./myscene --still 0 --spp 64 --out still.ppm
+
+OIDN is linked when found at `$OIDN_DIR` (default
+`~/oidn-2.3.3.x86_64.linux`).
+
+The Scene interface: `include/ember/run.h` (host side) and
+`include/ember/kernel.cuh` (device hooks).  Terms: `GLOSSARY.md`.
