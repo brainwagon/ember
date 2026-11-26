@@ -19,7 +19,7 @@
 //                                                (m.light(groups, weight, near): the Scene fills in what they
 //                                                look like in frame()), m.glow(group, mat) to put a glowing
 //                                                material in a --lights group, m.grid (the near-light grid:
-//                                                lights with near = true must not move) and m.hazeLight.
+//                                                lights with near = true must not move) 
 //                                                A sphere with light >= 0 is the visible face of that light.
 //     void   instances(float t, std::vector<PlacedInst>& out);
 //                                                the moving parts at time t: {prototype name, object-to-world}.
@@ -31,7 +31,8 @@
 //     void   frame(float t, Frame& f);           per frame, once: animate f.mats (a copy of m.mats; look names up
 //                                                with f.model.M(name)) and f.lights (one per m.light, all zero;
 //                                                set them with sphereLight/dirLight/spot), set the Scene
-//                                                parameters with f.params(your struct), and f.hazeSigma.
+//                                                parameters with f.params(your struct), and f.haze(light, sigma) for each
+//                                                spot light whose beam shows (a Haze: types.h).
 //                                                f.on("group") is false while --lights switches that group off.
 //                                                Ember applies --lights and --matmask after this returns.
 //     float  exposure(float t);                  multiplies --exposure (default 1)
@@ -89,9 +90,11 @@ struct Frame {
   float t; int index; const Model& model;
   std::vector<Mat> mats;       // the materials this frame (a copy of model.mats)
   std::vector<Light> lights;   // the lights this frame, one per model.lights
-  float hazeSigma = 0;         // density of the haze in the cone of model.hazeLight (0: no beam)
+  std::vector<Haze> hazes;     // the hazed spot lights (add with haze())
   alignas(16) float scene[16] = {};
   const std::string& lightSet;
+  // light `light` (a spot: see spot()) carries a haze of density sigma per metre, followed reach metres from the camera
+  void haze(int light, float sigma, float reach = 3.0f) { hazes.push_back(Haze{light, sigma, reach}); }
   bool on(const char* group) const { return lightSet.empty() || inList(lightSet, group, -1); }
   template <class S> void params(const S& s) { static_assert(sizeof(S) <= sizeof(scene), "the Scene's parameters do not fit in Params::scene"); memcpy(scene, &s, sizeof s); }
 };
@@ -361,7 +364,7 @@ int run(int argc, char** argv) {
     auto tf0 = std::chrono::steady_clock::now();
     const float t = A.time >= 0 ? A.time : f / FPS;
     // ---- the Scene's frame: materials and lights
-    Frame fr{t, f, model, model.mats, std::vector<Light>(nL), 0.0f, {}, A.lights};
+    Frame fr{t, f, model, model.mats, std::vector<Light>(nL), {}, {}, A.lights};
     if constexpr (has_host_frame<S>::value) scene.frame(t, fr);
     std::vector<Mat>& mats = fr.mats;
     for (int i = 0; i < (int)model.sph.size(); i++) if (model.sph[i].light >= 0) fr.lights[model.sph[i].light].pad0 = sphRemap[i];   // a light's visible face
@@ -451,7 +454,13 @@ int run(int argc, char** argv) {
     Params p = P0;
     p.mats = dMats; p.lights = dLights; p.lightAlias = dAlias; p.nLights = nL; p.inst = dInst; p.tlas = dTlas; p.tlasIdx = dTlasIdx;
     p.W = W; p.H = H; p.cam0 = mk(c0); p.cam1 = mk(c1); p.aperture = c0.aperture; p.focus = c0.focus; p.time0 = t; p.shutter = shutter;
-    p.beamLight = model.hazeLight; p.beamSigma = model.hazeLight >= 0 ? fr.hazeSigma : 0.0f;
+    p.nHaze = 0;
+    for (const Haze& h : fr.hazes) {
+      if (h.sigma <= 0) continue;
+      if (h.light < 0 || h.light >= nL || fr.lights[h.light].cosOuter < -1) { fprintf(stderr, "haze on light %d: not a spot light, ignored\n", h.light); continue; }
+      if (p.nHaze == MAX_HAZE) { fprintf(stderr, "more than %d hazed lights\n", MAX_HAZE); return 1; }
+      p.haze[p.nHaze++] = h;
+    }
     p.maxDepth = A.maxDepth; p.debug = A.debug; p.frameSeed = f * 7919u + 13u + A.seed * 0x9E3779B9u;
     p.accA = accA; p.accB = accB; p.accAlb = accAlb; p.accNrm = accNrm;
     memcpy(p.scene, fr.scene, sizeof p.scene);

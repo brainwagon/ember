@@ -34,7 +34,6 @@ struct Model {
   std::vector<std::string> texFiles;     // image textures (binary PPM), P_IMAGE and Scene Patterns index them
   std::vector<ember::LightDef> lights;
   ember::NearGrid grid;
-  int hazeLight = -1;                    // the spot light whose cone shows a beam (see Frame::hazeSigma)
   std::map<int, std::string> glowGroup;  // material -> the --lights group of its emission (default "emit")
 
   int M(const std::string& n) const { auto it = mid.find(n); if (it == mid.end()) { fprintf(stderr, "no material %s\n", n.c_str()); exit(1); } return it->second; }

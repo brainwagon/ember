@@ -74,6 +74,13 @@ struct Light {
 // probability q and otherwise gives `alias`; pdf is light i's own probability
 struct alignas(16) LightAlias { float q; int alias; float pdf; int pad; };
 
+// Haze: a thin scattering medium filling the cone of a spot light, which makes its beam visible to camera rays
+// (single scattering, Henyey-Greenstein forward scattering, drifting dust). light: index of the spot light;
+// sigma: scattering density per metre (0.5 is a faint beam); reach: how far from the camera along a ray the beam is
+// followed, in metres. Shadowing inside the beam is ignored.
+struct Haze { int light; float sigma, reach; };
+constexpr int MAX_HAZE = 4;
+
 struct Cam { V3 o, u, v, w; };  // w forward, u right, v up (scaled by tan(fov/2), aspect)
 struct Params {
   const Node4* nodes; const Tri* tris; const TriS* tris_s; const Sph* sphs; const Blas* blas;
@@ -88,8 +95,7 @@ struct Params {
   // image textures (P_IMAGE materials: Mat.p0 = texture index): sRGB texels, row 0 at the top.
   // A Scene's Patterns may read them too (a mask atlas, say)
   const uchar4* texData; int nTex; int texOff[16], texW[16], texH[16];
-  // visible headlight beam: single scattering in a thin haze inside the spot cone of lights[beamLight]
-  int beamLight; float beamSigma;
+  int nHaze; Haze haze[MAX_HAZE];   // the hazed spot lights this frame (Frame::haze in run.h)
 };
 // store a Scene's parameter block in Params (host side)
 template <class S> void setSceneParams(Params& p, const S& s) {

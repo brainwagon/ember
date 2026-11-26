@@ -458,16 +458,16 @@ __device__ V3 bsdfSample(const Surf& s, V3 wo, Rnd& R, V3& wi, bool& delta, bool
 }
 
 // ------------------------------------------------------------------ haze
-// The headlight's visible cone: light scattered towards the camera by a thin haze inside the spot.
-// Exact ray/cone interval (forward nappe, clipped at the first hit), then a jittered 10-sample
-// integral of  sigma * I * spot(angle) * phase / dist^2, with Henyey-Greenstein forward scattering
-// and slowly drifting dust. Shadowing inside the beam is ignored.
-__device__ __noinline__ V3 headBeam(Ray r, float tmax, Rnd& R, float time) {
-  const Light& L = P.lights[P.beamLight];
-  if (maxc(L.L) <= 0 || L.cosOuter < -1) return v3(0);
+// A spot light's visible cone (a Haze, types.h): light scattered towards the camera by a thin haze inside the
+// spot. Exact ray/cone interval (forward nappe, clipped at the first hit and at H.reach), then a jittered 10-sample
+// integral of  sigma * I * spot(angle) * phase / dist^2, with Henyey-Greenstein forward scattering (g = 0.6)
+// and dust drifting slowly (noise cells 2.6 cm across, 4 cm/s). Shadowing inside the beam is ignored.
+__device__ __noinline__ V3 hazeSpot(Ray r, float tmax, Rnd& R, float time, const Haze& H) {
+  const Light& L = P.lights[H.light];
+  if (maxc(L.L) <= 0) return v3(0);
   V3 a = L.sdir, o = r.o - L.p, d = r.d;
   float c2 = L.cosOuter * L.cosOuter, da = dot(d, a), oa = dot(o, a);
-  float t0 = 0, t1 = fminf(tmax, 3.0f);
+  float t0 = 0, t1 = fminf(tmax, H.reach);
   if (fabsf(da) < 1e-6f) { if (oa <= 0) return v3(0); }
   else { float th = -oa / da; if (da > 0) t0 = fmaxf(t0, th); else t1 = fminf(t1, th); }
   if (t0 >= t1) return v3(0);
@@ -497,7 +497,13 @@ __device__ __noinline__ V3 headBeam(Ray r, float tmax, Rnd& R, float time) {
     float dust = 0.55f + 0.9f * vnoise(wp * 38.0f + v3(0, -time * 0.04f, time * 0.03f));
     acc += L.L * (I * spot * ph * dust / d2);
   }
-  return acc * (P.beamSigma * dt);
+  return acc * (H.sigma * dt);
+}
+// every hazed light's beam along a camera ray, each jittered with its own random number
+__device__ __noinline__ V3 hazeAll(Ray r, float tmax, Rnd& R, float time) {
+  V3 b = v3(0);
+  for (int k = 0; k < P.nHaze; k++) b += hazeSpot(r, tmax, R, time, P.haze[k]);
+  return b;
 }
 // ------------------------------------------------------------------ lights
 // a light in proportion to its power, from one uniform number: its integer part picks a column of the
@@ -625,7 +631,7 @@ __global__ void renderKernel() {
     for (int bounce = 0; bounce < 10 && passes < 24; passes++) {
       Hit h;
       bool hitAny = trace<SC>(r, time, h);
-      if (passes == 0 && P.beamSigma > 0) LB += T * headBeam(r, hitAny ? h.t : 8.0f, R, time);
+      if (passes == 0 && P.nHaze > 0) LB += T * hazeAll(r, hitAny ? h.t : INF, R, time);
       if (!hitAny) {
         if constexpr (has_environment<SC>::value) {
           V3 env = SC::environment(r, time, countEmit);
