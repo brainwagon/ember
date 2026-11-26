@@ -1,0 +1,26 @@
+#!/bin/bash
+# ember-build SCENE.cu -o BINARY [--arch sm_89]
+# Build a Scene against Ember (CUDA, one binary per Scene).  Intel Open Image Denoise is linked when
+# found (set OIDN_DIR to an unpacked oidn-*.x86_64.linux release; default ~/oidn-2.3.3.x86_64.linux).
+set -e
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+SRC= OUT= ARCH=sm_89
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) OUT=$2; shift 2 ;;
+    --arch) ARCH=$2; shift 2 ;;
+    -*) echo "ember-build: unknown option $1" >&2; exit 2 ;;
+    *) SRC=$1; shift ;;
+  esac
+done
+[ -n "$SRC" ] && [ -n "$OUT" ] || { echo "usage: ember-build SCENE.cu -o BINARY [--arch sm_89]" >&2; exit 2; }
+OIDN_DIR=${OIDN_DIR:-$HOME/oidn-2.3.3.x86_64.linux}
+EXTRA=()
+if [ -f "$OIDN_DIR/include/OpenImageDenoise/oidn.h" ]; then
+  EXTRA=(-DHAVE_OIDN -I"$OIDN_DIR/include" -L"$OIDN_DIR/lib" -lOpenImageDenoise -Xlinker -rpath="$OIDN_DIR/lib")
+  echo "building with OIDN from $OIDN_DIR"
+else
+  echo "OIDN not found at $OIDN_DIR: building without it (--denoiser oidn unavailable)"
+fi
+nvcc -O3 -std=c++17 -arch="$ARCH" --use_fast_math -maxrregcount=64 -lineinfo -Xptxas -v -I"$HERE/include" "${EXTRA[@]}" "$SRC" -o "$OUT" 2>&1 | grep -E "error|warning|registers|spill" | grep -v "0 bytes spill" | grep -v "#550-D" | head -30
+exit "${PIPESTATUS[0]}"

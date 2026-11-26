@@ -3,8 +3,6 @@
 // (resampled importance sampling over a global power alias table mixed with a spatial near-light grid).
 #pragma once
 #include "types.h"
-#include "wallpaper.h"
-#include "tin.h"
 
 #define PI 3.14159265f
 #define INF 1e30f
