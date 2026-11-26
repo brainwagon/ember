@@ -1,7 +1,20 @@
-// kernel.cuh - CUDA path tracer for "Christmas Eve": two-level BVH, triangles + spheres, motion blur,
-// thin-lens hexagonal bokeh, procedural materials, a night sky with falling snow, and many-light sampling
-// (resampled importance sampling over a global power alias table mixed with a spatial near-light grid).
+// kernel.cuh - Ember's CUDA path tracer: two-level BVH, triangles + spheres, motion blur, thin-lens
+// hexagonal bokeh, procedural materials, and many-light sampling (resampled importance sampling over a
+// global power alias table mixed with a spatial near-light grid).
+//
+// renderKernel<Scene> is a template over the Scene's device hooks, all optional static __device__
+// members of the Scene type (the kernel skips a hook the Scene does not have):
+//   V3   environment(Ray r, float time, bool countEmit)   what a ray that leaves the geometry sees
+//   void pattern(int id, const Mat& M, int mat, Surf& s, bool tri, const M34& F, float time)
+//                                                         the Scene's Patterns (ids from P_SCENE up)
+//   V3   shadowTint(int mat, const Mat& M, float u, float v, V3 tr)
+//                                                         a shadow ray's tint through a see-through
+//                                                         surface of a Scene Pattern (u, v: its uv)
+//   void surface(Surf& s, Rnd& R)                         last say on a hit before it is lit
+// The Scene's parameters are a block it defines (at most sizeof(Params::scene) bytes), uploaded with
+// Params; the hooks read them with sceneParams<S>().
 #pragma once
+#include <type_traits>
 #include "types.h"
 
 #define PI 3.14159265f
@@ -33,6 +46,17 @@ __device__ float fbm(V3 p, int oct) {
 // ------------------------------------------------------------------ intersection
 struct Ray { V3 o, d; };
 struct Hit { float t; int inst, prim; float u, v; };
+struct Surf;
+// which of the Scene's optional hooks exist
+#define EMBER_HOOK(name, ...) \
+  template <class S, class = void> struct has_##name : std::false_type {}; \
+  template <class S> struct has_##name<S, std::void_t<decltype(S::name(__VA_ARGS__))>> : std::true_type {};
+EMBER_HOOK(environment, std::declval<Ray>(), 0.f, true)
+EMBER_HOOK(pattern, 0, std::declval<const Mat&>(), 0, std::declval<Surf&>(), true, std::declval<const M34&>(), 0.f)
+EMBER_HOOK(shadowTint, 0, std::declval<const Mat&>(), 0.f, 0.f, V3())
+EMBER_HOOK(surface, std::declval<Surf&>(), std::declval<Rnd&>())
+#undef EMBER_HOOK
+template <class S> __device__ __forceinline__ const S& sceneParams() { return *reinterpret_cast<const S*>(P.scene); }
 
 __device__ __forceinline__ bool triHit(const Tri& T, V3 o, V3 d, float tmax, float& t, float& u, float& v) {
   V3 p = cross(d, T.e2);
@@ -62,13 +86,6 @@ __device__ __forceinline__ void instMats(const Inst& I, float time, M34& F, M34&
   // f0/f1 are the poses at shutter open/close: blend by the fraction of the shutter, not by absolute time
   if (I.flags & 1) { float u = P.shutter > 0 ? fminf(fmaxf((time - P.time0) / P.shutter, 0.f), 1.f) : 0.f; F = mlerp(I.f0, I.f1, u); Iv = mlerp(I.i0, I.i1, u); }
   else { F = I.f0; Iv = I.i0; }
-}
-// coverage of the figure in a P_SIL window pane at (u, v): nearest texel of its square tile in the mask
-// atlas (256 texels across a pane a few cm wide; the samples per pixel antialias the edge)
-__device__ __forceinline__ float silMask(int m, float u, float v) {
-  const Mat& M = P.mats[m]; int t = (int)M.p1, H = P.texH[t];   // tiles are H x H, left to right
-  int x = min(H - 1, (int)(fminf(fmaxf(u, 0.f), 1.f) * H)), y = min(H - 1, (int)((1 - fminf(fmaxf(v, 0.f), 1.f)) * H));
-  return P.texData[P.texOff[t] + y * P.texW[t] + (int)M.p0 * H + x].x * (1.0f / 255.0f);
 }
 // ---- 4-wide BVH traversal. A stack entry is a node index (>= 0) or a leaf reference (< 0, leafRef).
 #define BLAS_STACK 64
@@ -116,7 +133,7 @@ __device__ __forceinline__ Tri loadTri(int i) {
   return T;
 }
 // traverse one BLAS in object space. mode 0: closest hit; mode 1: shadow (returns transmittance in T)
-template <int MODE>
+template <int MODE, class SC>
 __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3& T) {
   const Blas B = P.blas[bi];
   const V3 id = safeInv(d), nod = v3(-o.x * id.x, -o.y * id.y, -o.z * id.z);
@@ -137,14 +154,15 @@ __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3&
           int m = B.type == 0 ? P.tris_s[pi].mat : P.sphs[pi].mat;
           const Mat& M = P.mats[m];
           if (M.type == M_FLAME) continue;
-          // thin glass and lit windows tint the light; so does porcelain (a translucent needle-type sheet,
-          // ior < 0), which lets a lamp inside light the far side of its own wall and the floor around it
+          // thin glass and lit panes tint the light; so does a thin translucent sheet (needle type with
+          // ior < 0, such as thin ceramic), which lets a lamp inside light the far side of its own wall
           if (M.type == M_THIN || M.type == M_WINDOWLIT || (M.type == M_NEEDLE && M.ior < 0)) {
             V3 tr = M.b;
-            if (M.pattern == P_SIL && B.type == 0) {   // a figure in the window blocks the light
-              const TriS& S = P.tris_s[pi]; float w = 1 - u - v;
-              tr = tr * (1 - silMask(m, S.u0 * w + S.u1 * u + S.u2 * v, S.v0 * w + S.v1 * u + S.v2 * v));
-            }
+            if constexpr (has_shadowTint<SC>::value)
+              if (M.pattern >= P_SCENE && B.type == 0) {   // the Scene's own pattern may block some of it
+                const TriS& S = P.tris_s[pi]; float w = 1 - u - v;
+                tr = SC::shadowTint(m, M, S.u0 * w + S.u1 * u + S.u2 * v, S.v0 * w + S.v1 * u + S.v2 * v, tr);
+              }
             T = T * tr; if (maxc(T) < 0.02f) return true; continue;
           }
           if (B.type == 1 && pi == h.prim) continue;  // the target bulb itself
@@ -162,7 +180,7 @@ __device__ __forceinline__ M34 instInv(const Inst& I, float time) {
   if (I.flags & 1) { float u = P.shutter > 0 ? fminf(fmaxf((time - P.time0) / P.shutter, 0.f), 1.f) : 0.f; return mlerp(I.i0, I.i1, u); }
   return I.i0;
 }
-template <int MODE>
+template <int MODE, class SC>
 __device__ bool traceAll(Ray r, float time, float tmax, Hit& h, V3& T) {
   const V3 id = safeInv(r.d), nod = v3(-r.o.x * id.x, -r.o.y * id.y, -r.o.z * id.z);
   int stack[TLAS_STACK]; int sp = 0; int cur = 0; bool any = false;
@@ -176,7 +194,7 @@ __device__ bool traceAll(Ray r, float time, float tmax, Hit& h, V3& T) {
         const Inst& I = P.inst[ii];
         const M34 Iv = instInv(I, time);
         V3 o = xfP(Iv, r.o), d = xfV(Iv, r.d);
-        if (traceBlas<MODE>(I.blas, o, d, tmax, h, ii, T)) { any = true; if (MODE == 1 && maxc(T) <= 0) return true; }
+        if (traceBlas<MODE, SC>(I.blas, o, d, tmax, h, ii, T)) { any = true; if (MODE == 1 && maxc(T) <= 0) return true; }
       }
     }
     if (sp == 0) break;
@@ -184,11 +202,11 @@ __device__ bool traceAll(Ray r, float time, float tmax, Hit& h, V3& T) {
   }
   return any;
 }
-__device__ __forceinline__ bool trace(Ray r, float time, Hit& h) { V3 T; h.t = INF; return traceAll<0>(r, time, INF, h, T); }
+template <class SC> __device__ __forceinline__ bool trace(Ray r, float time, Hit& h) { V3 T; h.t = INF; return traceAll<0, SC>(r, time, INF, h, T); }
 // shadow: returns transmittance; skipPrim = sphere prim of the target bulb (or -1)
-__device__ __forceinline__ V3 shadow(Ray r, float time, float tmax, int skipPrim) {
+template <class SC> __device__ __forceinline__ V3 shadow(Ray r, float time, float tmax, int skipPrim) {
   Hit h; h.prim = skipPrim; V3 T = v3(1);
-  traceAll<1>(r, time, tmax, h, T);
+  traceAll<1, SC>(r, time, tmax, h, T);
   return T;
 }
 
@@ -196,117 +214,12 @@ __device__ __forceinline__ V3 shadow(Ray r, float time, float tmax, int skipPrim
 struct Surf {
   V3 p, ng, n, po, no, alb, trans, em; float rough, ior; int type, light, prim, inst; bool front, nee; float u, v;
 };
-// a leaded lancet lit from behind (Mat.p0 = height / width, p1 = design 0-1): the glass colour at (u, v),
-// u across, v up from the sill to the apex
-__device__ __noinline__ V3 stainedGlass(const Mat& M, float u, float v) {
-  // a ruby and cobalt border, diamond quarries and a roundel, in units of the half-width
-  const float x = (u - 0.5f) * 2.0f, y = v * M.p0 * 2.0f, yc = M.p0 * 2.0f - 1.7320508f;
-  float dOut = fminf(1 - fabsf(x), y);                       // to the jambs and the sill ...
-  if (y > yc) { const float dx = fabsf(x) + 1, dy = y - yc; dOut = fminf(dOut, 2 - sqrtf(dx * dx + dy * dy)); }  // ... and the arch
-  const float ry = fminf(yc, 1.2f * M.p0 - 0.2f), rr = sqrtf(x * x + (y - ry) * (y - ry));
-  float dl = fminf(dOut, fabsf(dOut - 0.24f));               // distance to the nearest lead came
-  V3 c; unsigned hh;
-  if (dOut < 0.24f) {
-    const float k = y / 0.55f + (y > yc ? 2.0f * x : 0.0f);
-    dl = fminf(dl, fabsf(fract(k + 0.5f) - 0.5f) * 0.55f);
-    c = ((int)floorf(k) & 1) ? v3(0.85f, 0.06f, 0.05f) : v3(0.06f, 0.16f, 0.85f);
-    hh = hcell((int)floorf(k), 7, 1);
-  } else if (rr < 0.55f) {
-    dl = fminf(dl, fminf(fabsf(rr - 0.55f), fabsf(rr - 0.42f)));
-    const int d = (int)(M.p1 * 3.0f);
-    c = rr > 0.42f ? v3(0.95f, 0.62f, 0.12f) : d == 0 ? v3(0.85f, 0.06f, 0.05f) : d == 1 ? v3(0.08f, 0.6f, 0.22f) : v3(0.5f, 0.12f, 0.7f);
-    hh = hcell(rr > 0.42f ? 1 : 2, 9, 2);
-  } else {
-    const float a = (x + 0.55f * y) * 2.0f, b = (x - 0.55f * y) * 2.0f;
-    dl = fminf(dl, fminf(fabsf(fract(a + 0.5f) - 0.5f), fabsf(fract(b + 0.5f) - 0.5f)) * 0.5f);
-    hh = hcell((int)floorf(a), (int)floorf(b), (int)(M.p1 * 97.0f));
-    const float r = h01(hh);
-    c = r < 0.40f ? v3(0.95f, 0.85f, 0.55f) : r < 0.55f ? v3(0.95f, 0.45f, 0.40f) : r < 0.70f ? v3(0.40f, 0.65f, 0.95f)
-      : r < 0.82f ? v3(0.08f, 0.6f, 0.22f) : r < 0.92f ? v3(0.85f, 0.06f, 0.05f) : v3(0.06f, 0.16f, 0.85f);
-  }
-  return c * (dl < 0.045f ? 0.03f : 0.85f + 0.3f * h01(hh ^ 0x9e3779b9u));
+// face coordinates for a flat pattern: the two object-space axes across the dominant axis of the normal
+__device__ __forceinline__ void faceUV(V3 po, V3 no, float& fu, float& fv) {
+  V3 an = v3(fabsf(no.x), fabsf(no.y), fabsf(no.z));
+  if (an.y >= an.x && an.y >= an.z) { fu = po.x; fv = po.z; } else if (an.x >= an.z) { fu = po.z; fv = po.y; } else { fu = po.x; fv = po.y; }
 }
-// thickness of the church's slate roof, relative to its mean, at (u, v) metres along the courses and down
-// from the ridge (or apex). Courses of 4.5 mm (9 inches at 1:48) of 5.8 mm slates, each row offset by half a
-// slate. Each slate is a wedge, thicker at its butt, with a little scatter from slate to slate, and a shallow
-// groove between neighbours.
-__device__ float slateThick(float u, float v) {
-  const float rv = v * (1 / 0.0045f), row = floorf(rv), fv = rv - row;
-  const float ru = u * (1 / 0.0058f) + 0.5f * ((int)row & 1), col = floorf(ru), fu = ru - col;
-  const float jit = h01(hcell((int)col, (int)row, 7)) - 0.5f;
-  return 0.75f + 0.5f * fv + 0.15f * jit - 0.35f * smooth(0.08f, 0.0f, fminf(fu, 1 - fu));
-}
-// porcelain: slip-cast and glazed by hand, not machined. A faint height field (two octaves of noise, a few
-// mm across) tilts the shading normal. On the slate roof the china's thickness follows the courses: the
-// light through it (and a little the light back from it) follows the thickness, and its relief bumps the
-// normal too. The slate uv must be in metres; its tangents come from the triangle's uv gradient.
-__device__ __noinline__ void chinaSurf(Surf& s, const M34& F, bool slate) {
-  V3 n = s.n;
-  if (slate) {
-    const Tri T = P.tris[s.prim]; const TriS S = P.tris_s[s.prim];
-    const float du1 = S.u1 - S.u0, dv1 = S.v1 - S.v0, du2 = S.u2 - S.u0, dv2 = S.v2 - S.v0, det = du1 * dv2 - du2 * dv1;
-    const float e = 0.00015f, t = slateThick(s.u, s.v);
-    s.trans = s.trans * __expf(-0.9f * (t - 1)); s.alb = s.alb * (1 + 0.12f * (t - 1));
-    if (fabsf(det) > 1e-14f) {
-      V3 tu = xfV(F, (T.e1 * dv2 - T.e2 * dv1) / det), tv = xfV(F, (T.e2 * du1 - T.e1 * du2) / det);
-      tu = tu - n * dot(tu, n); tv = tv - n * dot(tv, n);
-      const float lu = len(tu), lv = len(tv);
-      if (lu > 1e-6f && lv > 1e-6f) {   // relief 0.3 mm per unit of thickness
-        const float gu = (slateThick(s.u + e, s.v) - slateThick(s.u - e, s.v)) * (0.0003f / (2 * e));
-        const float gv = (slateThick(s.u, s.v + e) - slateThick(s.u, s.v - e)) * (0.0003f / (2 * e));
-        V3 g = tu * (gu / lu) + tv * (gv / lv); const float lg = len(g);
-        if (lg > 0.6f) g = g * (0.6f / lg);
-        n = norm(n - g);
-      }
-    }
-  }
-  const float k = 450.0f, e = 0.3f;   // the glaze: features of ~2 mm, finite differences in noise units
-  const V3 q = s.po * k; const float h0 = fbm(q, 2);
-  V3 g = xfV(F, v3(fbm(q + v3(e, 0, 0), 2) - h0, fbm(q + v3(0, e, 0), 2) - h0, fbm(q + v3(0, 0, e), 2) - h0)) * (0.12f / e);
-  g = g - n * dot(g, n);
-  s.n = norm(n - g);
-}
-// a Tiffany shade's leaded glass, lit from inside. (u, v): round the shade (0-1) and down from the crown
-// (0-1; the vertical border is v > 0.82). The pieces are the cells of a jittered grid (Voronoi), the
-// lead the borders between them: a crown of amber, six red and rose blossoms with green leaves on an
-// amber ground, and a border of blue-green tiles
-__device__ __noinline__ V3 tiffanyGlass(float u, float v) {
-  if (v > 0.82f) {
-    const float fv = (v - 0.82f) / 0.18f, ru = u * 48; const int c = (int)floorf(ru); const float fu = ru - c;
-    const float dl = fminf(fminf(fu, 1 - fu), fminf(fv, 1 - fv) * 0.8f);
-    const V3 col = (c & 1) ? v3(0.10f, 0.34f, 0.42f) : v3(0.22f, 0.46f, 0.20f);
-    return col * (dl < 0.07f ? 0.03f : 0.8f + 0.4f * h01(c * 7919u + 3u));
-  }
-  const int NU = 56; const float NV = 16;
-  const float x = u * NU, y = v / 0.82f * NV;
-  const int ix = (int)floorf(x), iy = (int)floorf(y);
-  float d1 = 1e9f, d2 = 1e9f, sx = 0, sy = 0; unsigned id = 0;
-  for (int dy = -1; dy <= 1; dy++)
-    for (int dx = -1; dx <= 1; dx++) {
-      const int cx = ix + dx, cy = iy + dy, cw = ((cx % NU) + NU) % NU;
-      const unsigned hh = hcell(cw, cy, 31);
-      const float px = cx + 0.15f + 0.7f * h01(hh), py = cy + 0.15f + 0.7f * h01(hh ^ 0x5bd1e995u);
-      const float d = (x - px) * (x - px) + (y - py) * (y - py);
-      if (d < d1) { d2 = d1; d1 = d; sx = px; sy = py; id = hh; } else if (d < d2) d2 = d;
-    }
-  const float lead = sqrtf(d2) - sqrtf(d1);
-  const float h = h01(id ^ 0x27d4eb2fu), sv = sy / NV * 0.82f;
-  V3 col;
-  if (sv < 0.1f) col = v3(0.85f, 0.55f, 0.18f);   // crown
-  else {
-    float best = 1e9f, bdy = 0;
-    for (int k = 0; k < 6; k++) {
-      float du = sx / NU - (k + 0.5f) / 6.0f; du -= rintf(du);
-      const float ddx = du * NU, ddy = (sv - 0.45f) / 0.82f * NV, r2 = ddx * ddx + ddy * ddy;
-      if (r2 < best) { best = r2; bdy = ddy; }
-    }
-    const float r = sqrtf(best);
-    if (r < 2.0f) col = h < 0.5f ? v3(0.80f, 0.10f, 0.08f) : h < 0.8f ? v3(0.90f, 0.35f, 0.40f) : v3(0.95f, 0.55f, 0.20f);   // blossom
-    else if (r < 3.8f && bdy > -1.5f) col = h < 0.5f ? v3(0.16f, 0.42f, 0.10f) : v3(0.30f, 0.52f, 0.14f);                 // leaves
-    else col = h < 0.4f ? v3(0.85f, 0.52f, 0.14f) : h < 0.75f ? v3(0.70f, 0.38f, 0.08f) : v3(0.92f, 0.68f, 0.28f);          // amber ground
-  }
-  return col * (lead < 0.12f ? 0.03f : 0.8f + 0.4f * h01(id));
-}
+template <class SC>
 __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
   const Inst& I = P.inst[h.inst];
   M34 F, Iv; instMats(I, time, F, Iv);
@@ -340,9 +253,7 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
   }
   // ---- procedural patterns (object space)
   V3 po = s.po, no = s.no;
-  V3 an = v3(fabsf(no.x), fabsf(no.y), fabsf(no.z));
-  float fu, fv;  // face coordinates from dominant normal axis
-  if (an.y >= an.x && an.y >= an.z) { fu = po.x; fv = po.z; } else if (an.x >= an.z) { fu = po.z; fv = po.y; } else { fu = po.x; fv = po.y; }
+  float fu, fv; faceUV(po, no, fu, fv);
   switch (M.pattern) {
     case P_FLOOR: {  // oak planks along x
       float pw = 0.145f; float row = floorf(po.z / pw); float off = h01(unsigned(row + 1000)) * 1.7f;
@@ -355,9 +266,6 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       s.alb = lerp(M.a, M.b, grain) * tone * (0.25f + 0.75f * gap);
       s.rough = 0.22f + 0.25f * fbm(po * 13.0f, 2);
       break; }
-    case P_WALLPAPER:  // Christmas ogee trellis (wallpaper.h); walls run along x or z, so u = x + z
-      s.alb = ogeeWallpaper(po.x + po.z, po.y) * (0.94f + 0.12f * fbm(po * 40.0f, 2));
-      break;
     case P_STRIPES: {
       float st = fract((fu + fv) / M.p0);
       float k = smooth(0.48f, 0.5f, st) * smooth(1.0f, 0.98f, st);
@@ -367,32 +275,6 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       V3 q = po / M.p0; V3 c = v3(floorf(q.x) + 0.5f, floorf(q.y) + 0.5f, floorf(q.z) + 0.5f);
       float dd = len(q - c);
       s.alb = lerp(M.a, M.b, smooth(0.32f, 0.28f, dd));
-      break; }
-    case P_PLAID: {
-      float a1 = fract(fu / M.p0), a2 = fract(fv / M.p0);
-      float b1 = smooth(0.3f, 0.32f, a1) * smooth(0.55f, 0.53f, a1), b2 = smooth(0.3f, 0.32f, a2) * smooth(0.55f, 0.53f, a2);
-      float t1 = smooth(0.7f, 0.71f, a1) * smooth(0.74f, 0.73f, a1) + smooth(0.7f, 0.71f, a2) * smooth(0.74f, 0.73f, a2);
-      s.alb = M.a * (1 - 0.35f * (b1 + b2)) + M.b * 0.35f * (b1 * b2 + 0.5f * (b1 + b2)) + v3(0.6f, 0.55f, 0.3f) * t1 * 0.5f;
-      break; }
-    case P_STARS: {
-      float gu = fu / M.p0, gv = fv / M.p0; float cu = floorf(gu), cv = floorf(gv);
-      float x = gu - cu - 0.5f, y = gv - cv - 0.5f; float ang = atan2f(y, x) + h01(hcell((int)cu, (int)cv, 9)) * 6.28f;
-      float rr = sqrtf(x * x + y * y), lim = 0.22f * (0.55f + 0.45f * cosf(5 * ang));
-      float k = smooth(lim + 0.01f, lim - 0.01f, rr);
-      s.alb = lerp(M.a, M.b, k);
-      if (k > 0.5f) { s.type = M_METAL; s.rough = 0.25f; }
-      break; }
-    case P_DAPPLE: {  // dappled-grey coat: pale rings of irregular spots on a darker grey
-      float n = fbm(po * 55.0f, 3), r = fbm(po * 18.0f + v3(3.1f), 2);
-      s.alb = lerp(M.b, M.a, smooth(0.38f, 0.52f, n) * (0.6f + 0.4f * smooth(0.3f, 0.6f, r)));
-      break; }
-    case P_TIN: {  // pressed tin on a horizontal surface: bump the shading normal by the relief gradient
-      const float e = 0.0006f;
-      float h = tinHeight(po.x, po.z);
-      float hx = (tinHeight(po.x + e, po.z) - tinHeight(po.x - e, po.z)) / (2 * e), hz = (tinHeight(po.x, po.z + e) - tinHeight(po.x, po.z - e)) / (2 * e);
-      V3 nb = norm(s.n - v3(hx, 0, hz) * 0.4f);   // gentle: the bead edges must not tilt straight at the lights
-      if (dot(nb, s.ng) > 0.05f) s.n = nb;
-      s.alb = M.a * tinTarnish(h) * (0.8f + 0.35f * fbm(po * 7.0f, 3));   // tarnished: dark recesses, mottled patina
       break; }
     case P_IMAGE: {  // bilinear sRGB texture lookup; v = 1 is the top row
       int t = (int)M.p0, W = P.texW[t], H = P.texH[t];
@@ -405,13 +287,6 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       V3 c = lerp(lerp(lin(d[y0 * W + x0]), lin(d[y0 * W + x1]), fx), lerp(lin(d[y1 * W + x0]), lin(d[y1 * W + x1]), fx), fy);
       s.alb = c * 0.85f;  // keep painted whites below 1
       break; }
-    case P_STAINED: s.em = M.e * stainedGlass(M, s.u, s.v); break;   // a leaded lancet lit from behind
-    case P_CHINA: chinaSurf(s, F, false); break;
-    case P_TIFFANY: s.em = M.e * tiffanyGlass(s.u, s.v); break;
-    case P_SLATE: if (B.type == 0) chinaSurf(s, F, true); break;
-    case P_SIL:  // a lit window pane with a figure against the light: dark where the figure is
-      s.em = s.em * (1 - 0.96f * silMask(m, s.u, s.v));
-      break;
     case P_CHECK: {
       int a = (int)floorf(fu / M.p0) + (int)floorf(fv / M.p0);
       s.alb = (a & 1) ? M.a : M.b;
@@ -431,75 +306,14 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       float n1 = fbm(v3(po.x * 60, po.y * 15, po.z * 60), 3);
       s.alb = M.a * (0.6f + 0.8f * n1);
       break; }
-    case P_NEEDLE: {
-      unsigned id = pcg(unsigned(h.prim >> 1));
-      float tip = s.v;  // 0 at base, 1 at tip
-      s.alb = lerp(M.a, M.b, 0.25f * h01(id) + 0.35f * tip * tip) * (0.8f + 0.4f * h01(id ^ 33u));
-      s.trans = s.alb * v3(0.55f, 1.05f, 0.45f) * 0.55f;
-      break; }
-    case P_RUG: {  // braided oval rug: concentric rings
-      float r = sqrtf(po.x * po.x + po.z * po.z * 1.35f);
-      float ring = floorf(r / 0.032f);
-      float ang = atan2f(po.z, po.x);
-      float br = fract(r / 0.032f);
-      unsigned id = pcg(unsigned(ring) * 31u + 7u);
-      V3 pal[5] = {v3(0.42f, 0.06f, 0.05f), v3(0.08f, 0.2f, 0.1f), v3(0.5f, 0.42f, 0.3f), v3(0.25f, 0.08f, 0.06f), v3(0.12f, 0.1f, 0.08f)};
-      V3 c = pal[id % 5];
-      float braid = 0.5f + 0.5f * sinf(ang * r * 260.0f + (br > 0.5f ? 1.6f : 0.0f));
-      s.alb = c * (0.55f + 0.45f * braid) * smooth(0.0f, 0.12f, br) * smooth(1.0f, 0.88f, br) + c * 0.25f;
-      s.alb = s.alb * (0.85f + 0.3f * fbm(po * 200.0f, 2));
-      break; }
     case P_WOOD: {
       float g = fbm(v3(po.x * 4.0f + po.z * 4.0f, po.y * 60.0f, po.z * 3.0f), 4);
       float rings = fract(g * 8.0f);
       s.alb = lerp(M.a, M.b, smooth(0.2f, 0.8f, rings) * 0.7f + g * 0.3f);
       break; }
-    case P_COOKIE: {
-      V3 q = po * 140.0f; float best = 9;
-      for (int k = 0; k < 8; k++) { V3 c = v3(h01(k * 7 + 1) - 0.5f, h01(k * 7 + 2) - 0.5f, h01(k * 7 + 3) - 0.5f) * 5.0f; best = fminf(best, len(q - c)); }
-      float chip = smooth(0.9f, 0.7f, best);
-      s.alb = lerp(M.a * (0.8f + 0.4f * fbm(po * 300.0f, 3)), v3(0.06f, 0.025f, 0.012f), chip);
-      if (chip > 0.5f) { s.type = M_PLASTIC; s.rough = 0.3f; }
-      break; }
-    case P_CLOCKFACE: {  // object coords: face in xy plane, centre at origin
-      float r = sqrtf(po.x * po.x + po.y * po.y) / M.p0;
-      float a = atan2f(po.y, po.x);
-      float tk = fract(a / (2 * PI) * 60.0f + 0.5f); tk = fminf(tk, 1 - tk);
-      float tk5 = fract(a / (2 * PI) * 12.0f + 0.5f); tk5 = fminf(tk5, 1 - tk5);
-      float ink = smooth(0.06f, 0.03f, tk) * smooth(0.86f, 0.88f, r) * smooth(0.95f, 0.93f, r)
-                + smooth(0.04f, 0.02f, tk5) * smooth(0.68f, 0.70f, r) * smooth(0.95f, 0.93f, r)
-                + smooth(0.985f, 0.975f, r) * smooth(0.955f, 0.965f, r);
-      s.alb = lerp(M.a, v3(0.02f), fminf(ink, 1.0f));
-      break; }
-    case P_FROST: {  // window-pane frost growing in from the frame, uv in [0,1]^2 per pane
-      float dx = fminf(s.u, 1 - s.u), dy = fminf(s.v, 1 - s.v);
-      float d = fminf(dx * 1.25f, dy) - 0.05f * smooth(0.25f, 0.0f, sqrtf(dx * dx + dy * dy));   // heavier in the corners
-      float edge = 0.17f + 0.10f * (fbm(po * 22.0f, 3) - 0.5f) * 2.0f;                         // meandering front
-      float dense = smooth(edge, edge - 0.10f, d) * (0.55f + 0.45f * fbm(po * 300.0f, 3));
-      // fern-like crystal veins: ridged noise, stretched so the feathers run in from the frame
-      V3 q = po * 150.0f + v3(fbm(po * 40.0f, 2) * 2.0f, 0, 0);
-      float rn = 1.0f - fabsf(2.0f * fbm(q, 4) - 1.0f), veins = powf(rn, 7.0f);
-      float reach = smooth(edge + 0.13f, edge - 0.02f, d);
-      float fr = fminf(0.93f, fmaxf(dense, veins * reach * 0.95f));
-      s.alb = v3(fr);  // frost fraction stored in alb.x for the shader
-      break; }
-    case P_EMBER: {
-      float n1 = fbm(po * 40.0f + v3(0, time * 0.4f, time * 0.25f), 4);
-      float glow = smooth(0.45f, 0.75f, n1) * M.p0;
-      s.em = v3(3.5f, 0.75f, 0.12f) * glow * glow * (0.7f + 0.3f * sinf(time * 7 + po.x * 40));
-      s.alb = M.a * (1 - glow);
-      break; }
-    case P_COAL: {
-      s.alb = M.a * (0.5f + fbm(po * 300.0f, 2));
-      s.n = norm(s.n + v3(vnoise(po * 250.0f) - 0.5f, vnoise(po * 250.0f + v3(5)) - 0.5f, vnoise(po * 250.0f + v3(9)) - 0.5f) * 0.5f);
-      break; }
-    case P_PAPER: {
-      float l = fract(po.y / 0.007f);
-      float ink = smooth(0.5f, 0.45f, fabsf(l - 0.5f)) * 0.0f + smooth(0.1f, 0.0f, fabsf(l - 0.5f)) * (vnoise(po * 900.0f) > 0.45f ? 1.0f : 0.0f);
-      ink *= smooth(0.03f, 0.028f, fabsf(po.x));
-      s.alb = lerp(M.a, v3(0.05f, 0.05f, 0.15f), ink * 0.8f);
-      break; }
-    default: break;
+    default:
+      if constexpr (has_pattern<SC>::value) if (M.pattern >= P_SCENE) SC::pattern(M.pattern, M, m, s, B.type == 0, F, time);
+      break;
   }
   // ---- the eye must be in front of the shading normal. Interpolated normals near a silhouette or
   // across a smoothed edge, and bump patterns, can face away from it; the BSDFs divide by the view
@@ -507,7 +321,7 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
   // geometric one (which faces the eye) just far enough: (1-t) n + t ng has view cosine eps before
   // normalising, and at least eps after, since the blend is no longer than 1. Seen at a grazing
   // angle (dot(ng, wo) < eps) the blend ends at ng itself. The old rule added a fixed multiple of ng
-  // instead, which fell short at grazing angles: the rails' neon and the ceiling's flecks.
+  // instead, which fell short at grazing angles (thin bright specks on a bumpy or glossy surface).
   if (s.type != M_GLASS) {
     if (dot(s.n, s.ng) < 0) s.n = s.ng;   // bump patterns may also tip it below the surface
     const float eps = 0.03f;
@@ -641,7 +455,7 @@ __device__ V3 bsdfSample(const Surf& s, V3 wo, Rnd& R, V3& wi, bool& delta, bool
   return f / pdf;
 }
 
-// ------------------------------------------------------------------ outdoors: night sky, moon, snowy village, snowfall
+// ------------------------------------------------------------------ haze
 // The headlight's visible cone: light scattered towards the camera by a thin haze inside the spot.
 // Exact ray/cone interval (forward nappe, clipped at the first hit), then a jittered 10-sample
 // integral of  sigma * I * spot(angle) * phase / dist^2, with Henyey-Greenstein forward scattering
@@ -675,7 +489,7 @@ __device__ __noinline__ V3 headBeam(Ray r, float tmax, Rnd& R, float time) {
     V3 x = o + d * t; float d2 = dot(x, x) + 1e-4f, dl = sqrtf(d2);
     float cosA = dot(x, a) / dl, spot = smooth(L.cosOuter, L.cosInner, cosA);
     // ct = cos(scattering angle): the light travels along x/dl and leaves towards the camera along -d,
-    // so ct = 1 is straight through (camera looking into the lamp), where forward scattering peaks
+    // so ct = 1 is straight through (camera looking into the light), where forward scattering peaks
     float ct = dot(x / dl, -d), ph = (1 - g * g) / (4 * 3.14159265f * powf(fmaxf(1 + g * g - 2 * g * ct, 1e-4f), 1.5f));
     V3 wp = r.o + r.d * t;
     float dust = 0.55f + 0.9f * vnoise(wp * 38.0f + v3(0, -time * 0.04f, time * 0.03f));
@@ -683,138 +497,6 @@ __device__ __noinline__ V3 headBeam(Ray r, float tmax, Rnd& R, float time) {
   }
   return acc * (P.beamSigma * dt);
 }
-__device__ V3 outside(Ray r, float time, bool withMoon) {
-  V3 d = r.d;
-  float el = asinf(clampf(d.y, -1, 1));
-  float az = atan2f(d.x, -d.z);
-  const Light& Mn = P.lights[0];  // light 0 is the moon (L_DIR)
-  V3 md = Mn.p;
-  float cm = dot(d, md);
-  // sky gradient + moon halo
-  float hz = expf(-fmaxf(el, 0.f) * 4.0f);
-  V3 col = lerp(v3(0.0025f, 0.004f, 0.012f), v3(0.012f, 0.018f, 0.035f), hz);
-  float ang = acosf(clampf(cm, -1, 1));
-  col += v3(0.09f, 0.1f, 0.13f) * expf(-ang * 14.0f) * P.moonGlow + v3(0.01f, 0.012f, 0.018f) * expf(-ang * 2.5f);
-  // stars
-  {
-    float sc = 260.0f; int cx = (int)floorf(az * sc / PI), cy = (int)floorf(el * sc / PI);
-    unsigned hh = hcell(cx, cy, 11);
-    if ((hh & 255u) < 7 && el > 0.05f) {
-      float ox = (float((hh >> 8) & 255u) / 255.0f), oy = (float((hh >> 16) & 255u) / 255.0f);
-      float px = az * sc / PI - cx - ox, py = el * sc / PI - cy - oy;
-      float tw = 0.6f + 0.4f * sinf(time * (3 + (hh & 7)) + (hh >> 3));
-      col += v3(0.8f, 0.85f, 1.0f) * expf(-(px * px + py * py) * 400.0f) * 1.2f * tw;
-    }
-  }
-  // moon disc with a shadowy sleigh crossing it near the end
-  if (withMoon && cm > Mn.r) {
-    V3 mr = norm(cross(md, v3(0, 1, 0))), mu = cross(mr, md);
-    float sr = sqrtf(1 - Mn.r * Mn.r);
-    float x = dot(d, mr) / sr, y = dot(d, mu) / sr;
-    float mare = fbm(v3(x * 2.2f + 3.0f, y * 2.2f, 1.3f), 5);
-    float crater = fbm(v3(x * 9.0f, y * 9.0f, 4.1f), 3);
-    V3 mc = v3(1.45f, 1.5f, 1.6f) * (0.82f - 0.45f * smooth(0.45f, 0.62f, mare) + 0.12f * crater) * (1.0f - 0.18f * (x * x + y * y));
-    float sl = 0;
-    if (P.sleigh > 0 && P.sleigh < 1) {  // Santa's sleigh and reindeer in silhouette, flying left to right
-      float X = (x - (-2.3f + 4.6f * P.sleigh)) / 1.25f, Y = (y - (-0.28f + 0.42f * P.sleigh)) / 1.25f;
-      float rot = 0.18f; float Xr = X * cosf(rot) + Y * sinf(rot), Yr = -X * sinf(rot) + Y * cosf(rot); X = Xr; Y = Yr;
-      auto ell = [&](float cx, float cy, float rx, float ry) { float a = (X - cx) / rx, b = (Y - cy) / ry; return a * a + b * b < 1 ? 1.f : 0.f; };
-      auto seg = [&](float ax, float ay, float bx, float by, float w) {
-        float px = X - ax, py = Y - ay, dx = bx - ax, dy = by - ay; float h = clampf((px * dx + py * dy) / (dx * dx + dy * dy), 0, 1);
-        float ex = px - dx * h, ey = py - dy * h; return ex * ex + ey * ey < w * w ? 1.f : 0.f; };
-      // sleigh body, curled front, runners
-      sl = fmaxf(sl, (X > -0.18f && X < 0.1f && Y > -0.04f && Y < 0.05f - 0.25f * fmaxf(0.f, X - 0.0f)) ? 1.f : 0.f);
-      sl = fmaxf(sl, ell(-0.16f, 0.05f, 0.04f, 0.07f));
-      sl = fmaxf(sl, seg(-0.2f, -0.075f, 0.16f, -0.075f, 0.008f));
-      sl = fmaxf(sl, seg(0.16f, -0.075f, 0.19f, -0.04f, 0.008f));
-      sl = fmaxf(sl, seg(-0.12f, -0.04f, -0.12f, -0.075f, 0.007f));
-      sl = fmaxf(sl, seg(0.05f, -0.04f, 0.05f, -0.075f, 0.007f));
-      // Santa (body, head, hat) and his sack
-      sl = fmaxf(sl, ell(-0.06f, 0.08f, 0.045f, 0.06f));
-      sl = fmaxf(sl, ell(-0.055f, 0.155f, 0.025f, 0.025f));
-      sl = fmaxf(sl, seg(-0.065f, 0.17f, -0.1f, 0.2f, 0.012f));
-      sl = fmaxf(sl, ell(-0.15f, 0.1f, 0.05f, 0.055f));
-      // reins and four reindeer, legs galloping
-      for (int k = 0; k < 4; k++) {
-        float rx = 0.36f + k * 0.21f, ry = 0.02f + k * 0.03f + 0.012f * sinf(time * 10 + k * 1.3f);
-        sl = fmaxf(sl, ell(rx, ry, 0.07f, 0.026f));
-        sl = fmaxf(sl, seg(rx + 0.055f, ry + 0.01f, rx + 0.085f, ry + 0.05f, 0.01f));   // neck
-        sl = fmaxf(sl, ell(rx + 0.098f, ry + 0.055f, 0.022f, 0.012f));                // head
-        sl = fmaxf(sl, seg(rx + 0.085f, ry + 0.065f, rx + 0.07f, ry + 0.105f, 0.004f)); // antlers
-        sl = fmaxf(sl, seg(rx + 0.075f, ry + 0.09f, rx + 0.095f, ry + 0.1f, 0.004f));
-        float g = sinf(time * 10 + k * 1.3f);
-        sl = fmaxf(sl, seg(rx + 0.045f, ry - 0.01f, rx + 0.07f + 0.03f * g, ry - 0.06f, 0.006f));
-        sl = fmaxf(sl, seg(rx + 0.03f, ry - 0.01f, rx + 0.05f - 0.02f * g, ry - 0.06f, 0.006f));
-        sl = fmaxf(sl, seg(rx - 0.045f, ry - 0.01f, rx - 0.07f - 0.03f * g, ry - 0.055f, 0.006f));
-        sl = fmaxf(sl, seg(rx - 0.03f, ry - 0.01f, rx - 0.05f + 0.02f * g, ry - 0.06f, 0.006f));
-        sl = fmaxf(sl, seg(rx - 0.21f + 0.06f, ry - 0.025f, rx - 0.06f, ry + 0.0f, 0.003f));  // traces
-      }
-      sl = fmaxf(sl, seg(0.08f, 0.03f, 0.3f, 0.02f, 0.003f));
-    }
-    col = lerp(mc, col * 0.6f, sl);
-  }
-  // land: snowy hills, a pine tree line, a farmhouse with warm windows
-  float hill = -0.035f + 0.025f * sinf(az * 3.1f + 1.0f) + 0.012f * sinf(az * 7.3f) + 0.01f * fbm(v3(az * 4, 0, 0), 3);
-  float pine = 0;
-  {
-    float pc = az * 38.0f; float ci = floorf(pc); float fx = pc - ci;
-    unsigned hh = hcell((int)ci, 1, 21);
-    float hgt = (h01(hh) > 0.35f) ? 0.02f + 0.035f * h01(hh ^ 5u) : 0.0f;
-    float w = 0.45f * (1 - fminf(1.f, (el - hill) / fmaxf(hgt, 1e-4f)));
-    pine = (hgt > 0 && fabsf(fx - 0.5f) < w && el - hill < hgt) ? 1.0f : 0.0f;
-  }
-  if (el < hill) {
-    float k = (hill - el);
-    V3 snow = v3(0.03f, 0.04f, 0.065f) * (0.75f + 0.25f * fbm(v3(az * 30, el * 200, 0), 3)) * (0.6f + 0.4f * expf(-k * 8));
-    col = snow;
-  } else if (pine > 0) {
-    col = v3(0.004f, 0.006f, 0.01f);
-  }
-  // farmhouse (a box silhouette) with two glowing windows
-  {
-    float hx = az - 0.32f, hy = el - hill;
-    if (fabsf(hx) < 0.06f && hy > -0.005f && hy < 0.035f - fabsf(hx) * 0.25f) {
-      col = (hy > 0.022f - fabsf(hx) * 0.25f) ? v3(0.04f, 0.045f, 0.06f) : v3(0.006f, 0.005f, 0.006f);
-      for (int k = 0; k < 2; k++) {
-        float wx = hx - (k ? 0.025f : -0.025f), wy = hy - 0.01f;
-        if (fabsf(wx) < 0.007f && fabsf(wy) < 0.006f) col = v3(1.2f, 0.62f, 0.22f);
-      }
-    }
-  }
-  // falling snow: flakes on vertical planes beyond the window (z = zw - D)
-  if (P.snow > 0) {
-    const float zw = -2.62f;
-    for (int L = 0; L < 6; L++) {
-      float D = 0.35f * powf(1.8f, (float)L);
-      float zp = zw - D;
-      if (r.d.z >= -1e-4f) break;
-      float t = (zp - r.o.z) / r.d.z;
-      V3 q = r.o + r.d * t;
-      float cs = 0.07f * (1 + 0.8f * L);
-      float fall = time * (0.32f + 0.04f * L);
-      float qy = q.y + fall, qx = q.x + 0.05f * sinf(time * 0.3f + L) + 0.08f * time;
-      int cx = (int)floorf(qx / cs), cy = (int)floorf(qy / cs);
-      for (int oy = 0; oy <= 1; oy++) for (int ox = 0; ox <= 1; ox++) {
-        int ix = cx + ox - 0, iy = cy + oy - 0;
-        float fx0 = qx / cs - cx, fy0 = qy / cs - cy;
-        unsigned hh = hcell(ix, iy, 100 + L);
-        if ((hh & 3u) <= 1u) continue;
-        float px = h01(hh) + (ix - cx), py = h01(hh ^ 0x9e37u) + (iy - cy);
-        px += 0.12f * sinf(time * (1.1f + h01(hh ^ 7u)) + h01(hh ^ 3u) * 6.28f);
-        float rr = (0.003f + 0.005f * h01(hh ^ 11u)) * (1 + 0.5f * L) / cs;
-        float dx = fx0 - px, dy = fy0 - py;
-        float dd = (dx * dx + dy * dy) / (rr * rr);
-        float a = expf(-dd * 1.8f);
-        if (a > 0.004f) {
-          V3 flake = v3(0.12f, 0.13f, 0.17f) + v3(0.25f, 0.14f, 0.06f) * expf(-D * 1.2f);  // warm spill near the window
-          col = lerp(col, flake * P.snow, fminf(a * 0.9f, 1.0f));
-        }
-      }
-    }
-  }
-  return col;
-}
-
 // ------------------------------------------------------------------ lights
 // a light in proportion to its power, from one uniform number: its integer part picks a column of the
 // alias table, its fraction chooses between the column's light and its alias
@@ -836,6 +518,7 @@ __device__ float lightTarget(const Light& L, V3 p, V3 n, bool twoSided) {
   return fmaxf(c + 0.05f, 0.f) * lum(L.L) * om * sp;
 }
 // next event estimation with RIS; returns radiance contribution (already multiplied by BSDF)
+template <class SC>
 __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
   bool two = (s.type == M_NEEDLE);
   V3 p = s.p + s.ng * 2e-4f;
@@ -898,7 +581,7 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
   float pdfb;
   V3 f = bsdfEval(s, wo, wi, pdfb);
   if (maxc(f) <= 0) return v3(0);
-  V3 Tr = shadow(Ray{p + wi * 1e-4f, wi}, time, tmax, skip);
+  V3 Tr = shadow<SC>(Ray{p + wi * 1e-4f, wi}, time, tmax, skip);
   if (maxc(Tr) <= 0) return v3(0);
   return f * Le * Tr * (W / pdfd);
 }
@@ -914,6 +597,7 @@ __device__ void hexSample(float u1, float u2, float u3, float& x, float& y) {
 }
 
 // ------------------------------------------------------------------ main kernel
+template <class SC>
 __global__ void renderKernel() {
   int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
   if (x >= P.W || y >= P.H) return;
@@ -938,15 +622,16 @@ __global__ void renderKernel() {
     bool countEmit = true, diffuseSeen = false; int diffDepth = 0, passes = 0;
     for (int bounce = 0; bounce < 10 && passes < 24; passes++) {
       Hit h;
-      bool hitAny = trace(r, time, h);
+      bool hitAny = trace<SC>(r, time, h);
       if (passes == 0 && P.beamSigma > 0) LB += T * headBeam(r, hitAny ? h.t : 8.0f, R, time);
       if (!hitAny) {
-        V3 env = outside(r, time, countEmit) * P.envScale;
-        if (diffuseSeen) LA += T * env; else LB += T * env;
-        if (!diffuseSeen) { alb = alb + v3(0); }
+        if constexpr (has_environment<SC>::value) {
+          V3 env = SC::environment(r, time, countEmit);
+          if (diffuseSeen) LA += T * env; else LB += T * env;
+        }
         break;
       }
-      Surf s; getSurf(h, r, time, s);
+      Surf s; getSurf<SC>(h, r, time, s);
       V3 wo = -r.d;
       if (passes == 0) { depth = h.t; }
       if (s.type == M_FLAME) {
@@ -964,11 +649,7 @@ __global__ void renderKernel() {
         if (!diffuseSeen && bounce == 0) { alb = v3(1); nrm = s.n; }
         break;
       }
-      if (s.type == M_THIN && s.alb.x > 0.02f) {  // frosted part of a window pane
-        // frost scatters both ways, so it glows with the moonlit sky behind it
-        if (R.f() < s.alb.x) { s.type = M_NEEDLE; s.alb = v3(0.42f, 0.46f, 0.52f); s.trans = v3(0.48f, 0.52f, 0.58f); }
-        else s.alb = v3(0);
-      }
+      if constexpr (has_surface<SC>::value) SC::surface(s, R);
       // emission of non-light materials (embers)
       if (maxc(s.em) > 0) { if (diffuseSeen) LA += T * s.em; else LB += T * s.em; }
       bool isDelta = (s.type == M_GLASS || s.type == M_THIN || (s.type == M_METAL && s.rough < 0.07f));
@@ -980,7 +661,7 @@ __global__ void renderKernel() {
           if (lum(alb) < 1e-3f) alb = v3(1e-3f);
           T = T / alb;  // demodulate: LA is irradiance-like, remodulated after denoising
         }
-        V3 Ld = sampleLights(s, wo, time, R);
+        V3 Ld = sampleLights<SC>(s, wo, time, R);
         V3 c = T * Ld;
         if (diffDepth > 0) { float m = maxc(c); if (m > 6.0f) c = c * (6.0f / m); }
         LA += c;

@@ -58,9 +58,9 @@ inline void quad(Mesh& m, V3 a, V3 b, V3 c, V3 d, int mat) { tri(m, a, b, c, mat
 // the grid. With creaseV, a grid line where the surface turns by more than CREASE_DEG along v (the
 // corner of a lathe profile: a cylinder's rim, the shoulder of a band) keeps a separate normal on each
 // side, so a hard edge stays hard. Smoothing across such edges made them shade as rounded mirrors that
-// picked up the tree lights, the fire and the moon (the loco's smokebox rim and boiler bands). Only v,
+// picked up the lights around them (a metal tube's rim and bands). Only v,
 // and only on request: round tubes and coarse revolves are meant to look smooth around, and gentle
-// bends up to CREASE_DEG (rolled rims, tulip shades, domes) stay smooth.
+// bends up to CREASE_DEG (rolled rims, shades, domes) stay smooth.
 const float CREASE_DEG = 50.0f;
 inline void param(Mesh& m, const M34& X, int nu, int nv, int mat, std::function<V3(float, float)> P,
                   bool flip = false, float uscale = 1, float vscale = 1, bool creaseV = false) {

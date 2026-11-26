@@ -1,5 +1,6 @@
 // types.h - data layout shared by the host scene builder and the CUDA path tracer
 #pragma once
+#include <cstring>
 #include "vec.h"
 
 struct Node { V3 bmin; int left; V3 bmax; int count; };  // binary build node. count>0: leaf, left = first prim
@@ -9,8 +10,8 @@ struct alignas(16) Node4 { float lox[4], hix[4], loy[4], hiy[4], loz[4], hiz[4];
 constexpr int N4_EMPTY = -2147483647 - 1;
 constexpr int N4_LEAFMAX = 16;   // primitives per leaf (4 bits of the leaf reference)
 HD int leafRef(int first, int count) { return ~((first << 4) | (count - 1)); }
-// triangle: three 16-byte loads. flags bit 0: its material may let light through (glass, lit windows,
-// porcelain, flames, figures in windows), so a shadow ray must look it up; otherwise the triangle is opaque
+// triangle: three 16-byte loads. flags bit 0: its material may let light through (glass, lit panes,
+// thin translucent sheets, flames, Scene Patterns that tint it), so a shadow ray must look it up; otherwise the triangle is opaque
 enum TriFlags { TF_SHADOWMAT = 1 };
 struct alignas(16) Tri { V3 v0; int flags; V3 e1; float pad1; V3 e2; float pad2; };
 struct TriS { V3 n0, n1, n2; float u0, v0, u1, v1, u2, v2; int mat; int pad; };
@@ -20,8 +21,8 @@ struct Blas { int node; int type; int pad0, pad1; };    // type 0 triangles, 1 s
 struct Inst { M34 f0, f1, i0, i1; int blas; int flags; float scale; int pad; };
 
 enum MatType { M_DIFFUSE = 0, M_PLASTIC, M_METAL, M_GLASS, M_THIN, M_EMIT, M_NEEDLE, M_FLAME, M_WINDOWLIT, M_VELVET };
-enum Pattern { P_NONE = 0, P_FLOOR, P_WALLPAPER, P_STRIPES, P_DOTS, P_PLAID, P_BRICK, P_BARK, P_NEEDLE, P_RUG,
-               P_WOOD, P_COOKIE, P_CLOCKFACE, P_STARS, P_FROST, P_EMBER, P_COAL, P_SNOWSILL, P_PAPER, P_CHECK, P_GOLDTRIM, P_IMAGE, P_TIN, P_DAPPLE, P_SIL, P_STAINED, P_CHINA, P_SLATE, P_TIFFANY };
+// Ember's generic Patterns have the low ids; a Scene's own Patterns start at P_SCENE (see the Scene's hook pattern())
+enum Pattern { P_NONE = 0, P_FLOOR, P_STRIPES, P_DOTS, P_BRICK, P_BARK, P_WOOD, P_CHECK, P_IMAGE, P_SCENE = 32 };
 struct Mat {
   int type, pattern; float rough, ior;
   V3 a; float p0;   // base colour
@@ -51,11 +52,15 @@ struct Params {
   float4* accB;   // radiance before the first diffuse vertex (emission, environment through glass)
   float4* accAlb; // first diffuse albedo + depth
   float4* accNrm; // normal + luminance^2 of A
-  float moonGlow; float snow; float fade; float sleigh;
-  float envScale;   // the night outside the window (sky, moon, village, snow): 0 in --lights renders without "emit"
+  alignas(16) float scene[16];   // the Scene's parameters: a block the Scene defines, read with sceneParams<Scene>()
   // image textures (P_IMAGE materials: Mat.p0 = texture index): sRGB texels, row 0 at the top.
-  // P_SIL (a lit window with a figure in it): Mat.p1 = mask atlas texture, Mat.p0 = its square tile
+  // A Scene's Patterns may read them too (a mask atlas, say)
   const uchar4* texData; int nTex; int texOff[16], texW[16], texH[16];
   // visible headlight beam: single scattering in a thin haze inside the spot cone of lights[beamLight]
   int beamLight; float beamSigma;
 };
+// store a Scene's parameter block in Params (host side)
+template <class S> void setSceneParams(Params& p, const S& s) {
+  static_assert(sizeof(S) <= sizeof(p.scene), "the Scene's parameters do not fit in Params::scene");
+  memcpy(p.scene, &s, sizeof s);
+}
