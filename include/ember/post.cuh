@@ -155,3 +155,23 @@ __global__ void kTone(PostP Q) {
     Q.out[i * 3 + k] = (unsigned char)fminf(fmaxf(val * 255.0f + 0.5f, 0.f), 255.f);
   }
 }
+// --debug: one of the accumulation buffers as a picture, written over the finished render (see DebugView)
+__global__ void kDebug(PostP Q, int view) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  int i = y * Q.W + x;
+  float4 a = Q.accA[i], b = Q.accB[i], g = Q.guide[i], al = Q.alb[i];
+  float n = fmaxf(a.w, 1.0f);
+  V3 c = v3(0); bool tone = false;   // tone: scene radiance (exposure, ACES, sRGB); otherwise already a display value
+  if (view == DBG_ALBEDO) c = v3(al.x, al.y, al.z);
+  else if (view == DBG_NORMAL) { V3 m = v3(g.x, g.y, g.z); float l = len(m); if (l > 1e-6f) c = m / l * 0.5f + v3(0.5f); }
+  else if (view == DBG_DEPTH) { if (g.w > 0) c = v3(1.0f / (1.0f + 0.5f * g.w)); }
+  else if (view == DBG_EMISSION) { c = v3(b.x, b.y, b.z) / n * Q.exposure; tone = true; }
+  else if (view == DBG_LIGHTING) { c = v3(a.x, a.y, a.z) / n * Q.exposure; tone = true; }
+  for (int k = 0; k < 3; k++) {
+    float v = (&c.x)[k];
+    if (tone) v = srgb(aces(v));
+    else if (view == DBG_ALBEDO) v = srgb(fminf(fmaxf(v, 0.f), 1.f));
+    Q.out[i * 3 + k] = (unsigned char)fminf(fmaxf(v * 255.0f + 0.5f, 0.f), 255.f);
+  }
+}

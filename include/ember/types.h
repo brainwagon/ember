@@ -81,11 +81,14 @@ struct alignas(16) LightAlias { float q; int alias; float pdf; int pad; };
 struct Haze { int light; float sigma, reach; };
 constexpr int MAX_HAZE = 4;
 
+// --debug N: what the picture shows instead of the finished render (post.cuh kDebug; names in run.h usage)
+enum DebugView { DBG_BEAUTY = 0, DBG_ALBEDO, DBG_NORMAL, DBG_DEPTH, DBG_EMISSION, DBG_LIGHTING, DBG_COUNT };
+
 struct Cam { V3 o, u, v, w; };  // w forward, u right, v up (scaled by tan(fov/2), aspect)
 struct Params {
   const Node4* nodes; const Tri* tris; const TriS* tris_s; const Sph* sphs; const Blas* blas;
   const Inst* inst; const Node4* tlas; const int* tlasIdx; const Mat* mats; const Light* lights; const LightAlias* lightAlias;
-  int nLights; int W, H; int spp; int sampleBase; unsigned frameSeed; int maxDepth; int debug;
+  int nLights; int W, H; int spp; int sampleBase; unsigned frameSeed; int maxDepth;
   Cam cam0, cam1; float aperture, focus; float time0, shutter;
   float4* accA;   // denoisable radiance (rgb) + sample count
   float4* accB;   // radiance before the first diffuse vertex (emission, environment through glass)

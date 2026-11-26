@@ -115,6 +115,14 @@ struct Cli {
   void opt(const std::string& name, const std::string& arg, const std::string& help, std::function<void(const char*)> fn) { opts.push_back({name, arg, help, fn, false, sceneOpts}); }
   // like opt, but runs after build() and the program then exits
   void command(const std::string& name, const std::string& arg, const std::string& help, std::function<void(const char*)> fn) { opts.push_back({name, arg, help, fn, true, sceneOpts}); }
+  // what --debug N shows (index = DebugView, types.h); all but 0 read the buffers of the last frame
+  static constexpr const char* debugViews[DBG_COUNT] = {
+    "the finished render (default)",
+    "albedo at the first diffuse hit (black where the path meets none: mirror, sky)",
+    "shading normal at the first diffuse hit, world space, as rgb = (n + 1) / 2",
+    "distance from the camera to the first surface: white near, black for a miss",
+    "radiance reached before the first diffuse hit: lights, glow, Environment, haze, seen directly or in mirrors and glass",
+    "diffuse lighting before the albedo is applied (irradiance-like: what the denoiser filters)"};
   void usage(const char* prog) const {
     fprintf(stderr, "usage: %s [options]\n", prog);
     for (int sc = 0; sc < 2; sc++) {
@@ -124,6 +132,8 @@ struct Cli {
         fprintf(stderr, "%-34s %s\n", l.c_str(), o.help.c_str());
       }
     }
+    fprintf(stderr, "\nDebug views (--debug N; the picture shows a buffer instead, .ppm and --pipe output only):\n");
+    for (int k = 0; k < DBG_COUNT; k++) fprintf(stderr, "  %d  %s\n", k, debugViews[k]);
   }
   void builtins() {
     Args& A = args;
@@ -141,7 +151,8 @@ struct Cli {
     opt("--pipe", "\"CMD\"", "send raw rgb24 display frames to the stdin of CMD instead of a file (CMD must know the size)", [&](const char* v) { A.pipe = v; });
     opt("--denoiser", "oidn|atrous|none", "denoiser (atrous)", [&](const char* v) { A.denoiser = v; });
     opt("--exposure", "X", "multiply the Scene's exposure", [&](const char* v) { A.exposure = (float)atof(v); });
-    opt("--debug", "N", "debug view N (see the kernel)", [&](const char* v) { A.debug = atoi(v); });
+    opt("--debug", "N", "show debug view N instead of the render (0-5, listed below)", [&](const char* v) {
+      A.debug = atoi(v); if (A.debug < 0 || A.debug >= DBG_COUNT) { fprintf(stderr, "bad --debug %s (0-%d, see --help)\n", v, DBG_COUNT - 1); exit(2); } });
     opt("--hdr", "PATH", "also write linear radiance x exposure (.pfm), before bloom and tone mapping", [&](const char* v) { A.hdr = v; });
     opt("--nrm", "PATH", "also write the first-hit shading normals (.pfm)", [&](const char* v) { A.nrm = v; });
     opt("--seed", "N", "offset the path-sampling seed (0)", [&](const char* v) { A.seed = (unsigned)strtoul(v, nullptr, 10); });
@@ -461,7 +472,7 @@ int run(int argc, char** argv) {
       if (p.nHaze == MAX_HAZE) { fprintf(stderr, "more than %d hazed lights\n", MAX_HAZE); return 1; }
       p.haze[p.nHaze++] = h;
     }
-    p.maxDepth = A.maxDepth; p.debug = A.debug; p.frameSeed = f * 7919u + 13u + A.seed * 0x9E3779B9u;
+    p.maxDepth = A.maxDepth; p.frameSeed = f * 7919u + 13u + A.seed * 0x9E3779B9u;
     p.accA = accA; p.accB = accB; p.accAlb = accAlb; p.accNrm = accNrm;
     memcpy(p.scene, fr.scene, sizeof p.scene);
     EMBER_CK(cudaMemset(accA, 0, NP * 16)); EMBER_CK(cudaMemset(accB, 0, NP * 16)); EMBER_CK(cudaMemset(accAlb, 0, NP * 16)); EMBER_CK(cudaMemset(accNrm, 0, NP * 16));
@@ -510,6 +521,7 @@ int run(int argc, char** argv) {
     float sig[3] = {1.5f, 5.0f, 14.0f};
     for (int k = 0; k < 3; k++) { kBlur<<<gsS, bs>>>(SW, SH, Q.small, Q.small2, sig[k], 1); kBlur<<<gsS, bs>>>(SW, SH, Q.small2, Q.bl[k], sig[k], 0); }
     kTone<<<gs, bs>>>(Q);
+    if (A.debug != DBG_BEAUTY) kDebug<<<gs, bs>>>(Q, A.debug);
     EMBER_CK(cudaDeviceSynchronize());
     EMBER_CK(cudaMemcpy(img.data(), Q.out, NP * 3, cudaMemcpyDeviceToHost));
     auto tf1 = std::chrono::steady_clock::now();
