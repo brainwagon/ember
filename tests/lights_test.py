@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Lighting tests: the quad light against the analytic form factor, the Environment map against a furnace,
+and the map's importance sampling against uniform sampling.  Builds tests/quad_test.cu and tests/env_test.cu
+and runs them (a GPU, a few minutes).   Run from anywhere:   python3 tests/lights_test.py [--arch sm_89]
+Exits non-zero if a check fails.  Numbers are printed so they can be reported.
+
+How the tests stay clean of the kernel's firefly handling: the kernel clamps the contribution of every light
+sample after the first diffuse vertex to 6 (kernel.cuh, `m > 6.0f`), and post despeckles a pixel to 1.6x its
+second-brightest neighbour (post.cuh kDespeckle).  The tests set --depth 1 (env_test) or have a flat floor
+that cannot light itself (quad_test), so no sample is clamped, and they run at an spp where a pixel's noise
+is far below the despeckle's factor.  --denoiser none keeps the filters out; --hdr is the radiance times the
+exposure (1), before bloom and tone mapping.
+"""
+import math, os, subprocess, sys
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); OUT = os.path.join(ROOT, "out")
+ARCH = sys.argv[sys.argv.index("--arch") + 1] if "--arch" in sys.argv else None
+os.makedirs(OUT, exist_ok=True); os.chdir(ROOT)
+fails = 0
+
+def build(name):
+    cmd = [os.path.join(ROOT, "bin/ember-build"), f"tests/{name}.cu", "-o", f"out/{name}"] + (["--arch", ARCH] if ARCH else [])
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode: print(r.stdout, r.stderr); sys.exit(f"build of {name} failed")
+
+def render(name, args, tag):
+    pfm = f"out/{tag}.pfm"
+    cmd = [f"out/{name}", "--still", "0", "--denoiser", "none", "--pass", "256", "--hdr", pfm, "--out", f"out/{tag}.ppm"] + args
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode: print(r.stderr); sys.exit(f"{name} failed")
+    with open(pfm, "rb") as f:
+        f.readline(); w, h = map(int, f.readline().split()); f.readline()
+        return np.frombuffer(f.read(), dtype="<f4").reshape(h, w, 3)[::-1].astype(np.float64)   # PFM is bottom-up
+
+def check(ok, text):
+    global fails
+    fails += 0 if ok else 1
+    print(("  ok    " if ok else "  FAIL  ") + text)
+
+def centre(img, n=8):
+    H, W, _ = img.shape
+    return img[H // 2 - n // 2:H // 2 + n // 2, W // 2 - n // 2:W // 2 + n // 2].reshape(-1, 3).mean(0)
+
+# ---- the form factor from a point to a parallel rectangle (the spec's corner formula, signed so any rectangle is a sum of four)
+def g(x, y, h):
+    s = math.copysign(1, x) * math.copysign(1, y); x, y = abs(x), abs(y)
+    return s * (x / math.sqrt(h * h + x * x) * math.atan(y / math.sqrt(h * h + x * x)) + y / math.sqrt(h * h + y * y) * math.atan(x / math.sqrt(h * h + y * y))) / (2 * math.pi)
+def form_factor(x1, x2, y1, y2, h): return g(x2, y2, h) - g(x1, y2, h) - g(x2, y1, h) + g(x1, y1, h)
+
+print("building"); build("quad_test"); build("env_test")
+L = np.array([5.0, 4.0, 3.0]); RHO = 0.5
+
+print("\nQuad light: floor radiance under a light (albedo 0.5, L = 5 4 3), 8x8 pixels at 16384 spp, vs rho * L * F")
+for name, a, b, h, x0, z0 in [("square 1x1 at h=1, under the centre", 1, 1, 1, 0, 0), ("rectangle 1.6x0.8 at h=0.7, off-centre", 1.6, 0.8, 0.7, 0.3, -0.2)]:
+    img = render("quad_test", ["--size", "32x32", "--spp", "16384", "--quad", f"{a},{b},{h},{x0},{z0}"], "quad")
+    F = form_factor(-a / 2 - x0, a / 2 - x0, -b / 2 - z0, b / 2 - z0, h)
+    exp = RHO * L * F; got = centre(img); err = np.abs(got / exp - 1).max()
+    check(err < 0.01, f"{name}: F = {F:.5f}; expected {exp.round(5)}, got {got.round(5)}, worst error {err*100:.3f}%")
+
+print("\nQuad light: seen directly (radiance L, no double counting with the floor's lighting above)")
+img = render("quad_test", ["--size", "32x32", "--spp", "256", "--cam", "0,0.3,0,0,1,0,20"], "quad_up")
+got = centre(img); check(np.abs(got / L - 1).max() < 0.002, f"from the front: {got.round(4)} expected {L}")
+img = render("quad_test", ["--size", "32x32", "--spp", "256", "--above", "--quad", "1,1,1,0,0"], "quad_back")
+got = centre(img); exp = RHO * L * 4 * g(.5, .5, 1)
+check(np.abs(got / exp - 1).max() < 0.01, f"from behind a one-sided light: the floor shows through, {got.round(4)} expected {exp.round(4)}")
+img = render("quad_test", ["--size", "32x32", "--spp", "256", "--above", "--two"], "quad_two")
+got = centre(img); check(np.abs(got / L - 1).max() < 0.002, f"from behind a two-sided light: {got.round(4)} expected {L}")
+
+print("\nEnvironment furnace: diffuse sphere, albedo 0.5, under a uniform map of radiance 1 (48x48, 400000 spp, every pixel well inside the sphere)")
+img = render("env_test", ["--map", "furnace", "--size", "48x48", "--spp", "400000", "--cam", "0,0,4,0,0,0,36"], "furnace")
+H, W, _ = img.shape; ys, xs = np.mgrid[0:H, 0:W]; t = math.tan(math.radians(18))
+ang = np.arctan(np.hypot((xs + .5) / W * 2 - 1, 1 - (ys + .5) / H * 2) * t)
+m = ang < math.asin(0.25) - 3 * (2 * t / H); v = img[m]
+check(np.abs(v / 0.5 - 1).max() < 0.01, f"{m.sum()} pixels: mean {v.mean():.5f}, min {v.min():.5f}, max {v.max():.5f}; worst error {np.abs(v/0.5-1).max()*100:.3f}%")
+check(abs(img[0, 0].mean() - 1) < 1e-4, f"the map seen directly (a corner pixel): {img[0,0].round(5)}")
+
+print("\nEnvironment orientation: look along the sun's direction (u grows towards +x, the middle of the map looks along -z, rotation about y)")
+ROT = 0.9; sd = np.array([0.4, 0.6, -0.5]); sd /= np.linalg.norm(sd)
+def ry(d, a): c, s = math.cos(a), math.sin(a); return np.array([c * d[0] + s * d[2], d[1], -s * d[0] + c * d[2]])
+for label, d in [("the sun", ry(sd, ROT)), ("the sun with the rotation's sign flipped", ry(sd, -ROT)), ("the sun mirrored in x", ry(sd * [-1, 1, 1], ROT)), ("the sun mirrored in z", ry(sd * [1, 1, -1], ROT))]:
+    p = np.array([0, 3.0, 0]); tgt = p + d
+    img = render("env_test", ["--map", "sun", "--scene", "floor", "--rot", str(ROT), "--size", "16x16", "--spp", "64", "--cam", ",".join(f"{x:.6f}" for x in list(p) + list(tgt)) + ",1.5"], "orient")
+    got = centre(img, 4).mean()
+    check((got > 1000) if label == "the sun" else (got < 5), f"looking at {label}: {got:.2f}" + (" (the sun disc, radiance 2000 to 1800)" if label == "the sun" else " (sky)"))
+
+print("\nImportance sampling vs uniform sampling of the sun map (floor and sphere, direct light only, 32x32, 200000 spp, rotated 0.9 rad)")
+common = ["--map", "sun", "--scene", "floor", "--depth", "1", "--rot", str(ROT), "--cam", "3,3,4,0,0.3,0,40"]
+a = render("env_test", common + ["--size", "32x32", "--spp", "200000"], "is_a"); b = render("env_test", common + ["--size", "32x32", "--spp", "200000", "--uniform"], "is_b")
+ma, mb = a.mean((0, 1)), b.mean((0, 1)); diff = np.abs(mb / ma - 1).max()
+a2 = render("env_test", common + ["--size", "32x32", "--spp", "200000", "--seed", "7"], "is_a2")
+noise = np.abs(a2.mean((0, 1)) / ma - 1).max()
+check(diff < 0.01, f"mean radiance: importance {ma.round(5)}, uniform {mb.round(5)}, difference {diff*100:.3f}% (two importance runs differ by {noise*100:.3f}%)")
+SPP = 100000   # high enough that no pixel's noise reaches despeckle's factor (post.cuh), so it does not hide the uniform run's spikes
+def noise_var(extra):
+    r = [render("env_test", common + ["--size", "32x32", "--spp", str(SPP), "--seed", str(k)] + extra, f"v{k}") for k in (1, 2)]
+    return SPP * (0.5 * (r[0] - r[1]) ** 2).mean(), 0.5 * (r[0] + r[1]).mean()   # per-sample variance of a pixel, and the mean
+vi, mi = noise_var([]); vu, mu = noise_var(["--uniform"])
+print(f"        per-sample noise variance of a pixel (two seeds at {SPP} spp): importance {vi:.4g}, uniform {vu:.4g}: ratio {vu/vi:.0f}x  (image means {mi:.4f} and {mu:.4f})")
+check(vu / vi > 2, "importance sampling has less noise than uniform")
+
+print("\n" + ("all passed" if not fails else f"{fails} FAILED")); sys.exit(1 if fails else 0)
