@@ -89,7 +89,7 @@ struct Params {
   const Node4* nodes; const Tri* tris; const TriS* tris_s; const Sph* sphs; const Blas* blas;
   const Inst* inst; const Node4* tlas; const int* tlasIdx; const Mat* mats; const Light* lights; const LightAlias* lightAlias;
   int nLights; int W, H; int spp; int sampleBase; unsigned frameSeed; int maxDepth;
-  Cam cam0, cam1; float aperture, focus; float time0, shutter;
+  Cam cam0, cam1; float aperture, focus; float time0, shutter;   // aperture: lens radius in metres (0: pinhole); focus: distance in metres
   float4* accA;   // denoisable radiance (rgb) + sample count
   float4* accB;   // radiance before the first diffuse vertex (emission, environment through glass)
   float4* accAlb; // first diffuse albedo + depth
