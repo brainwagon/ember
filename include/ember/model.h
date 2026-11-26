@@ -34,13 +34,12 @@ struct Model {
   std::vector<std::string> texFiles;     // image textures (binary PPM), P_IMAGE and Scene Patterns index them
   std::vector<ember::LightDef> lights;
   ember::NearGrid grid;
-  std::set<int> tintPatterns;            // Scene Patterns whose shadowTint() may let light through (shadow rays look their material up)
   int hazeLight = -1;                    // the spot light whose cone shows a beam (see Frame::hazeSigma)
   std::map<int, std::string> glowGroup;  // material -> the --lights group of its emission (default "emit")
 
   int M(const std::string& n) const { auto it = mid.find(n); if (it == mid.end()) { fprintf(stderr, "no material %s\n", n.c_str()); exit(1); } return it->second; }
-  int add(const std::string& n, int type, V3 a, float rough = 0.5f, int pat = P_NONE, V3 b = v3(0), V3 e = v3(0), float p0 = 0, float ior = 1.5f, bool nee = false) {
-    Mat m{}; m.type = type; m.pattern = pat; m.rough = rough; m.ior = ior; m.a = a; m.b = b; m.e = e; m.p0 = p0; m.p3 = nee ? 1.f : 0.f;
+  int add(const std::string& n, int type, V3 a, float rough = 0.5f, int pat = P_NONE, V3 b = v3(0), V3 e = v3(0), float p0 = 0, float ior = 1.5f, int flags = 0) {
+    Mat m{}; m.type = type; m.pattern = pat; m.rough = rough; m.ior = ior; m.a = a; m.b = b; m.e = e; m.p0 = p0; m.flags = flags;
     mats.push_back(m); mid[n] = (int)mats.size() - 1; return (int)mats.size() - 1;
   }
   int texture(const std::string& f) { for (size_t i = 0; i < texFiles.size(); i++) if (texFiles[i] == f) return (int)i; texFiles.push_back(f); return (int)texFiles.size() - 1; }

@@ -9,7 +9,8 @@
 //                                                         the Scene's Patterns (ids from P_SCENE up)
 //   V3   shadowTint(int mat, const Mat& M, float u, float v, V3 tr)
 //                                                         a shadow ray's tint through a see-through
-//                                                         surface of a Scene Pattern (u, v: its uv)
+//                                                         surface (M_THIN or MF_SEETHRU) of a Scene
+//                                                         Pattern, e.g. where it is opaque (u, v: its uv)
 //   void surface(Surf& s, Rnd& R)                         last say on a hit before it is lit
 // The Scene's parameters are a block it defines (at most sizeof(Params::scene) bytes), uploaded with
 // Params; the hooks read them with sceneParams<S>().
@@ -144,19 +145,20 @@ __device__ bool traceBlas(int bi, V3 o, V3 d, float& tmax, Hit& h, int inst, V3&
     } else {
       const int e = ~cur, first = e >> 4, count = (e & 15) + 1;
       for (int pi = first; pi < first + count; pi++) {
-        float t, u = 0, v = 0; bool hit; int flags = TF_SHADOWMAT;
+        float t, u = 0, v = 0; bool hit; int flags = TF_SHADOW_PASS;
         if (B.type == 0) { const Tri tr = loadTri(pi); flags = tr.flags; hit = triHit(tr, o, d, tmax, t, u, v); }
         else hit = sphHit(P.sphs[pi], o, d, tmax, t);
         if (!hit) continue;
         if (MODE == 0) { tmax = t; h.t = t; h.inst = inst; h.prim = pi; h.u = u; h.v = v; any = true; }
         else {
-          if (!(flags & TF_SHADOWMAT)) { T = v3(0); return true; }   // an opaque triangle
+          if (!(flags & TF_SHADOW_PASS)) { T = v3(0); return true; }   // its material cannot pass a shadow ray
           int m = B.type == 0 ? P.tris_s[pi].mat : P.sphs[pi].mat;
           const Mat& M = P.mats[m];
-          if (M.type == M_FLAME) continue;
-          // thin glass and lit panes tint the light; so does a thin translucent sheet (needle type with
-          // ior < 0, such as thin ceramic), which lets a lamp inside light the far side of its own wall
-          if (M.type == M_THIN || M.type == M_WINDOWLIT || (M.type == M_NEEDLE && M.ior < 0)) {
+          // what a shadow ray may pass (the triangle flag is set from the same rule, run.h mayPassShadow): an additive
+          // emitter freely; a thin pane (M_THIN) or any material marked MF_SEETHRU, tinted by b, and by the Scene's
+          // shadowTint() where its Pattern blocks part of the surface; every other surface is opaque
+          if (M.type == M_ADDITIVE) continue;
+          if (M.type == M_THIN || (M.flags & MF_SEETHRU)) {
             V3 tr = M.b;
             if constexpr (has_shadowTint<SC>::value)
               if (M.pattern >= P_SCENE && B.type == 0) {   // the Scene's own pattern may block some of it
@@ -245,7 +247,7 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
     m = S.mat; s.light = S.light;
   }
   const Mat M = P.mats[m];
-  s.type = M.type; s.alb = M.a; s.trans = M.b; s.em = M.e; s.rough = M.rough; s.ior = M.ior; s.nee = M.p3 > 0.5f;
+  s.type = M.type; s.alb = M.a; s.trans = M.b; s.em = M.e; s.rough = M.rough; s.ior = M.ior; s.nee = M.flags & MF_NEE;
   s.front = dot(s.ng, r.d) < 0;
   if (s.type != M_GLASS) {  // two-sided: face the viewer (the shading normal is made to face it after the patterns)
     if (!s.front) { s.ng = -s.ng; s.n = -s.n; }
@@ -255,9 +257,9 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
   V3 po = s.po, no = s.no;
   float fu, fv; faceUV(po, no, fu, fv);
   switch (M.pattern) {
-    case P_FLOOR: {  // oak planks along x
-      float pw = 0.145f; float row = floorf(po.z / pw); float off = h01(unsigned(row + 1000)) * 1.7f;
-      float L = 1.3f; float col = floorf((po.x + off) / L);
+    case P_PLANKS: {  // boards of width p0 and length p1 along x
+      float pw = M.p0; float row = floorf(po.z / pw); float off = h01(unsigned(row + 1000)) * 1.7f;
+      float L = M.p1; float col = floorf((po.x + off) / L);
       unsigned id = hcell((int)row, (int)col, 3);
       float gz = fract(po.z / pw), gx = fract((po.x + off) / L);
       float gap = smooth(0.0f, 0.012f, gz) * smooth(1.0f, 0.988f, gz) * smooth(0.0f, 0.002f, gx) * smooth(1.0f, 0.998f, gx);
@@ -366,7 +368,7 @@ __device__ V3 bsdfEval(const Surf& s, V3 wo, V3 wi, float& pdf) {
   Frame F = mkFrame(s.n);
   V3 o = F.to(wo), i = F.to(wi);
   pdf = 0;
-  if (s.type == M_NEEDLE) {
+  if (s.type == M_TRANSLUCENT) {
     float pr = lum(s.alb) / fmaxf(lum(s.alb) + lum(s.trans), 1e-6f);
     if (i.z > 0) { pdf = pr * i.z / PI; return s.alb * (i.z / PI); }
     pdf = (1 - pr) * (-i.z) / PI; return s.trans * (-i.z / PI);
@@ -429,7 +431,7 @@ __device__ V3 bsdfSample(const Surf& s, V3 wo, Rnd& R, V3& wi, bool& delta, bool
   }
   Frame F = mkFrame(s.n);
   V3 o = F.to(wo), i;
-  if (s.type == M_NEEDLE) {
+  if (s.type == M_TRANSLUCENT) {
     float pr = lum(s.alb) / fmaxf(lum(s.alb) + lum(s.trans), 1e-6f);
     float u1 = R.f(), u2 = R.f(), r = sqrtf(u1), ph = 2 * PI * u2;
     i = v3(r * cosf(ph), r * sinf(ph), sqrtf(fmaxf(0.f, 1 - u1)));
@@ -520,7 +522,7 @@ __device__ float lightTarget(const Light& L, V3 p, V3 n, bool twoSided) {
 // next event estimation with RIS; returns radiance contribution (already multiplied by BSDF)
 template <class SC>
 __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
-  bool two = (s.type == M_NEEDLE);
+  bool two = (s.type == M_TRANSLUCENT);
   V3 p = s.p + s.ng * 2e-4f;
   // spatial cell
   int cx = (int)clampf(floorf((s.p.x - G.lo.x) / G.cell), 0, G.nx - 1);
@@ -634,15 +636,11 @@ __global__ void renderKernel() {
       Surf s; getSurf<SC>(h, r, time, s);
       V3 wo = -r.d;
       if (passes == 0) { depth = h.t; }
-      if (s.type == M_FLAME) {
-        if (countEmit) { V3 e = s.em * (0.55f + 0.45f * fbm(s.po * 9.0f + v3(0, -time * 2.2f, time * 0.7f), 4));
-          float shape = smooth(0.0f, 0.25f, s.v) * smooth(1.0f, 0.55f, s.v) * smooth(0.5f, 0.15f, fabsf(s.u - 0.5f) + 0.25f * s.v * s.v);
-          float n2 = fbm(v3(s.u * 6.0f, s.v * 4.0f - time * 3.0f, s.po.x * 3 + s.po.z * 3), 4);
-          e = e * (shape * smooth(0.25f, 0.65f, n2 * (1.3f - s.v)));
-          if (diffuseSeen) LA += T * e; else LB += T * e; }
+      if (s.type == M_ADDITIVE) {   // adds its (pattern-shaped) emission and the ray goes on through
+        if (countEmit) { if (diffuseSeen) LA += T * s.em; else LB += T * s.em; }
         r.o = s.p + r.d * 1e-4f; continue;
       }
-      if (s.type == M_EMIT || s.type == M_WINDOWLIT) {
+      if (s.type == M_EMIT) {
         V3 Le = s.light >= 0 ? P.lights[s.light].L : s.em;
         if (s.light >= 0) { float c = fabsf(dot(s.n, wo)); Le = Le * (0.55f + 0.7f * c * c); }
         if (countEmit || !s.nee) { if (diffuseSeen) LA += T * Le; else LB += T * Le; }
@@ -650,7 +648,7 @@ __global__ void renderKernel() {
         break;
       }
       if constexpr (has_surface<SC>::value) SC::surface(s, R);
-      // emission of non-light materials (embers)
+      // emission of materials that are not lights (a glowing diffuse surface, a Pattern's s.em)
       if (maxc(s.em) > 0) { if (diffuseSeen) LA += T * s.em; else LB += T * s.em; }
       bool isDelta = (s.type == M_GLASS || s.type == M_THIN || (s.type == M_METAL && s.rough < 0.07f));
       if (!isDelta) {

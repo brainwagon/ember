@@ -20,7 +20,6 @@
 //                                                look like in frame()), m.glow(group, mat) to put a glowing
 //                                                material in a --lights group, m.grid (the near-light grid:
 //                                                lights with near = true must not move) and m.hazeLight.
-//                                                m.tintPatterns: the Scene Patterns whose shadowTint() lets light through.
 //                                                A sphere with light >= 0 is the visible face of that light.
 //     void   instances(float t, std::vector<PlacedInst>& out);
 //                                                the moving parts at time t: {prototype name, object-to-world}.
@@ -153,10 +152,8 @@ struct Cli {
 struct BlasInfo { int idx; V3 lo, hi; };
 struct Accel {
   std::vector<Node> nodes; std::vector<Node4> nodes4; int stackNeed = 0; std::vector<Tri> tris; std::vector<TriS> triS; std::vector<Sph> sph; std::vector<Blas> blas;
-  // may light pass a shadow ray through this material? (kernel.cuh: traceBlas, shadow mode)
-  static bool shadowNeedsMat(const Mat& M, const Model& model) {
-    return M.type == M_FLAME || M.type == M_THIN || M.type == M_WINDOWLIT || (M.type == M_NEEDLE && M.ior < 0) || model.tintPatterns.count(M.pattern);
-  }
+  // can a shadow ray pass this material? Must agree with kernel.cuh traceBlas (shadow mode); see MatFlags in types.h
+  static bool mayPassShadow(const Mat& M) { return M.type == M_ADDITIVE || M.type == M_THIN || (M.flags & MF_SEETHRU); }
   // the binary BVH just built at bin root `root` (leaves already offset), as 4-wide nodes: the BLAS root
   int addBlas4(int root) { int need; int r4 = collapseBVH4(nodes, root, nodes4, need); stackNeed = std::max(stackNeed, need); return r4; }
   BlasInfo addTriBlas(const Mesh& m, const Model& model) {
@@ -169,7 +166,7 @@ struct Accel {
     for (int k : order) {
       auto& t = m.t[k];
       Tri T{}; T.v0 = t.p[0]; T.e1 = t.p[1] - t.p[0]; T.e2 = t.p[2] - t.p[0];
-      T.flags = shadowNeedsMat(model.mats[t.mat], model) ? TF_SHADOWMAT : 0;
+      T.flags = mayPassShadow(model.mats[t.mat]) ? TF_SHADOW_PASS : 0;
       tris.push_back(T);
       TriS s; s.n0 = t.n[0]; s.n1 = t.n[1]; s.n2 = t.n[2];
       s.u0 = t.uv[0]; s.v0 = t.uv[1]; s.u1 = t.uv[2]; s.v1 = t.uv[3]; s.u2 = t.uv[4]; s.v2 = t.uv[5]; s.mat = t.mat; s.pad = 0;
@@ -376,7 +373,7 @@ int run(int argc, char** argv) {
         if (!keep) fr.lights[i].L = v3(0);
       }
     }
-    if (!A.maskMat.empty()) { Mat& r = mats[model.M(A.maskMat)]; r.type = M_EMIT; r.e = v3(0, 1000.0f, 0); r.p3 = 0; r.pattern = P_NONE; }   // one material as a flat emitter: a pixel-coverage mask
+    if (!A.maskMat.empty()) { Mat& r = mats[model.M(A.maskMat)]; r.type = M_EMIT; r.e = v3(0, 1000.0f, 0); r.flags = 0; r.pattern = P_NONE; }   // one material as a flat emitter: a pixel-coverage mask
     EMBER_CK(cudaMemcpy(dMats, mats.data(), mats.size() * sizeof(Mat), cudaMemcpyHostToDevice));
     // ---- instances (static + moving, transforms at shutter open and close)
     std::vector<PlacedInst> pi0, pi1;
