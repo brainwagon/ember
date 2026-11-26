@@ -22,5 +22,5 @@ if [ -f "$OIDN_DIR/include/OpenImageDenoise/oidn.h" ]; then
 else
   echo "OIDN not found at $OIDN_DIR: building without it (--denoiser oidn unavailable)"
 fi
-nvcc -O3 -std=c++17 -arch="$ARCH" --use_fast_math -maxrregcount=64 -lineinfo -Xptxas -v -I"$HERE/include" "${EXTRA[@]}" "$SRC" -o "$OUT" 2>&1 | grep -E "error|warning|registers|spill" | grep -v "0 bytes spill" | grep -v "#550-D" | head -30
+nvcc -O3 -std=c++17 -arch="$ARCH" --use_fast_math -maxrregcount=64 -lineinfo -Xptxas -v -I"$HERE/include" "${EXTRA[@]}" "$SRC" -o "$OUT" 2>&1 | grep -E "error|warning|registers|spill" | grep -v "0 bytes spill" | grep -v "#550-D" | grep -v "/third_party/" | head -30
 exit "${PIPESTATUS[0]}"

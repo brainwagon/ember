@@ -44,6 +44,17 @@
 //
 // The command line (see Cli::usage for the list) is owned by Ember; a Scene adds to it with cli.opt (a
 // value or a flag) and cli.command (runs after build(), then the program exits).
+//
+// Files.  --out, --hdr and --nrm pick the format from the extension (image_io.h, mesh_io.h):
+//   --out  .png  8-bit display image (sRGB, after bloom, tone curve and grain)
+//          .ppm  the same as binary PPM (also what any other extension gets)
+//          .exr  linear half-float RGB: radiance x exposure, before bloom and tone mapping (what --hdr writes)
+//          .pfm  the same as 32-bit float PFM
+//   --hdr, --nrm  .exr or .pfm (anything but .exr, .png is a .pfm); .png is an 8-bit preview (--hdr: sRGB of the
+//          radiance clamped to 0..1; --nrm: n / 2 + 1/2)
+// Image textures, m.texture(file): .png, .jpg (stb_image) or binary .ppm; 8-bit sRGB texels, row 0 at the top
+// (a P_IMAGE pattern reads uv with v = 1 at the top).  Meshes: ember/mesh_io.h loads and saves OBJ and PLY on
+// the toolkit's Mesh; examples/mesh.cu shows both.
 #pragma once
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +70,7 @@
 #include "bvh.h"
 #include "kernel.cuh"
 #include "post.cuh"
+#include "image_io.h"
 #ifdef HAVE_OIDN
 #include <OpenImageDenoise/oidn.h>
 #endif
@@ -139,7 +151,7 @@ struct Cli {
         fprintf(stderr, "%-34s %s\n", l.c_str(), o.help.c_str());
       }
     }
-    fprintf(stderr, "\nDebug views (--debug N; the picture shows a buffer instead, .ppm and --pipe output only):\n");
+    fprintf(stderr, "\nDebug views (--debug N; the picture shows a buffer instead, .ppm, .png and --pipe output only):\n");
     for (int k = 0; k < DBG_COUNT; k++) fprintf(stderr, "  %d  %s\n", k, debugViews[k]);
   }
   void builtins() {
@@ -154,14 +166,14 @@ struct Cli {
       float c[8] = {0}; sscanf(v, "%f,%f,%f,%f,%f,%f,%f,%f", c, c + 1, c + 2, c + 3, c + 4, c + 5, c + 6, c + 7);
       A.camOverride = true; A.cp = v3(c[0], c[1], c[2]); A.ct = v3(c[3], c[4], c[5]); A.fov = c[6] > 0 ? c[6] : 50; A.aperture = c[7]; });
     opt("--time", "T", "show the Scene at time T seconds, whatever the frame number", [&](const char* v) { A.time = (float)atof(v); });
-    opt("--out", "PATH", "output: .ppm display frames, .pfm linear HDR; %04d is the frame number", [&](const char* v) { A.out = v; });
+    opt("--out", "PATH", "output by extension: .png or .ppm display frames, .exr or .pfm linear HDR (radiance x exposure); %04d is the frame number", [&](const char* v) { A.out = v; });
     opt("--pipe", "\"CMD\"", "send raw rgb24 display frames to the stdin of CMD instead of a file (CMD must know the size)", [&](const char* v) { A.pipe = v; });
     opt("--denoiser", "oidn|atrous|none", "denoiser (atrous)", [&](const char* v) { A.denoiser = v; });
     opt("--exposure", "X", "multiply the Scene's exposure", [&](const char* v) { A.exposure = (float)atof(v); });
     opt("--debug", "N", "show debug view N instead of the render (0-5, listed below)", [&](const char* v) {
       A.debug = atoi(v); if (A.debug < 0 || A.debug >= DBG_COUNT) { fprintf(stderr, "bad --debug %s (0-%d, see --help)\n", v, DBG_COUNT - 1); exit(2); } });
-    opt("--hdr", "PATH", "also write linear radiance x exposure (.pfm), before bloom and tone mapping", [&](const char* v) { A.hdr = v; });
-    opt("--nrm", "PATH", "also write the first-hit shading normals (.pfm)", [&](const char* v) { A.nrm = v; });
+    opt("--hdr", "PATH", "also write linear radiance x exposure, before bloom and tone mapping: .exr (half float), .pfm, or .png (8-bit sRGB preview)", [&](const char* v) { A.hdr = v; });
+    opt("--nrm", "PATH", "also write the first-hit shading normals: .exr (half float), .pfm, or .png (n/2 + 1/2)", [&](const char* v) { A.nrm = v; });
     opt("--seed", "N", "offset the path-sampling seed (0)", [&](const char* v) { A.seed = (unsigned)strtoul(v, nullptr, 10); });
     opt("--lights", "G1,G2,...", "keep only these light groups (the Scene's names, or indices and ranges a-b); emit: every other glowing material and the Environment", [&](const char* v) { A.lights = v; });
     opt("--matmask", "NAME", "render material NAME as a flat emitter on black: a pixel-coverage mask", [&](const char* v) { A.maskMat = v; });
@@ -177,7 +189,9 @@ struct Accel {
   static bool mayPassShadow(const Mat& M) { return M.type == M_ADDITIVE || M.type == M_THIN || (M.flags & MF_SEETHRU); }
   // the binary BVH just built at bin root `root` (leaves already offset), as 4-wide nodes: the BLAS root
   int addBlas4(int root) { int need; int r4 = collapseBVH4(nodes, root, nodes4, need); stackNeed = std::max(stackNeed, need); return r4; }
-  BlasInfo addTriBlas(const Mesh& m, const Model& model) {
+  BlasInfo addTriBlas(const Mesh& mIn, const Model& model) {
+    Mesh none; if (mIn.t.empty()) none.t.push_back(TriH{});   // a BLAS needs a primitive: a Scene with no static triangles gets one that is never hit
+    const Mesh& m = mIn.t.empty() ? none : mIn;
     std::vector<BuildBox> bb(m.t.size());
     for (size_t i = 0; i < m.t.size(); i++) { auto& t = m.t[i]; bb[i].lo = vmin(t.p[0], vmin(t.p[1], t.p[2])); bb[i].hi = vmax(t.p[0], vmax(t.p[1], t.p[2])); }
     std::vector<int> order; int root = (int)nodes.size();
@@ -196,7 +210,9 @@ struct Accel {
     blas.push_back(Blas{addBlas4(root), 0, 0, 0});
     return BlasInfo{(int)blas.size() - 1, nodes[root].bmin, nodes[root].bmax};
   }
-  BlasInfo addSphBlas(const std::vector<SphH>& s, std::vector<int>& remap) {
+  BlasInfo addSphBlas(const std::vector<SphH>& sIn, std::vector<int>& remap) {
+    std::vector<SphH> one; if (sIn.empty()) one.push_back(SphH{v3(0), 0.0f, 0, -1});   // as above: a Scene with no spheres gets one of radius 0
+    const std::vector<SphH>& s = sIn.empty() ? one : sIn;
     std::vector<BuildBox> bb(s.size());
     for (size_t i = 0; i < s.size(); i++) { bb[i].lo = s[i].c - v3(s[i].r); bb[i].hi = s[i].c + v3(s[i].r); }
     std::vector<int> order; int root = (int)nodes.size();
@@ -249,6 +265,28 @@ inline void writePFM(const std::string& path, const std::vector<float4>& px, int
   fprintf(fh, "PF\n%d %d\n-1.0\n", W, H);
   for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) { float4 c = px[y * W + x]; float v[3] = {c.x * scale, c.y * scale, c.z * scale}; fwrite(v, 4, 3, fh); }
   fclose(fh);
+}
+// the file kinds: --out is a display image (.ppm unless .png) or linear (.pfm, .exr); --hdr and --nrm are always
+// linear (.pfm unless .exr) with .png as an 8-bit preview
+enum class Fmt { PPM, PNG, PFM, EXR };
+inline Fmt outFmt(const std::string& p) { return hasExt(p, ".png") ? Fmt::PNG : hasExt(p, ".exr") ? Fmt::EXR : hasExt(p, ".pfm") ? Fmt::PFM : Fmt::PPM; }
+inline Fmt auxFmt(const std::string& p) { Fmt f = outFmt(p); return f == Fmt::PPM ? Fmt::PFM : f; }
+inline bool linearFmt(Fmt f) { return f == Fmt::PFM || f == Fmt::EXR; }
+// a linear float image (x scale) by extension.  PNG: signed ? (v + 1) / 2 for normals : sRGB of v clamped to 0..1
+inline void writeLinear(const std::string& path, Fmt fmt, const std::vector<float4>& px, int W, int H, float scale, bool signedPng = false) {
+  if (fmt == Fmt::PFM) { writePFM(path, px, W, H, scale); return; }
+  bool ok;
+  if (fmt == Fmt::EXR) {
+    std::vector<float> v((size_t)W * H * 3);
+    for (size_t i = 0; i < (size_t)W * H; i++) { v[i * 3] = px[i].x * scale; v[i * 3 + 1] = px[i].y * scale; v[i * 3 + 2] = px[i].z * scale; }
+    ok = writeEXR(path, v.data(), W, H);
+  } else {
+    std::vector<unsigned char> v((size_t)W * H * 3);
+    auto enc = [&](float x) { x *= scale; if (signedPng) x = x * 0.5f + 0.5f; x = fminf(fmaxf(x, 0.f), 1.f); if (!signedPng) x = x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - 0.055f; return (unsigned char)(x * 255.0f + 0.5f); };
+    for (size_t i = 0; i < (size_t)W * H; i++) { v[i * 3] = enc(px[i].x); v[i * 3 + 1] = enc(px[i].y); v[i * 3 + 2] = enc(px[i].z); }
+    ok = writePNG(path, v.data(), W, H);
+  }
+  if (!ok) exit(1);
 }
 
 // ------------------------------------------------------------------ which optional host hooks a Scene has
@@ -305,18 +343,13 @@ int run(int argc, char** argv) {
   // ---- lights: the near-light grid of the lights flagged near (built from their positions at the first frame)
   const int nL = (int)model.lights.size();
   Params P0{};
-  // ---- image textures: binary PPM (P6), packed into one device buffer
+  // ---- image textures (.png, .jpg, binary .ppm), packed into one device buffer
   {
     std::vector<uchar4> tex;
     if (model.texFiles.size() > 16) { fprintf(stderr, "too many textures\n"); return 1; }
     for (size_t k = 0; k < model.texFiles.size(); k++) {
-      FILE* ft = fopen(model.texFiles[k].c_str(), "rb");
-      int tw, th, mx;
-      if (!ft || fscanf(ft, "P6 %d %d %d", &tw, &th, &mx) != 3) { fprintf(stderr, "cannot read texture %s (a binary PPM)\n", model.texFiles[k].c_str()); return 1; }
-      fgetc(ft);
-      std::vector<unsigned char> px((size_t)tw * th * 3);
-      if (fread(px.data(), 1, px.size(), ft) != px.size()) { fprintf(stderr, "short texture %s\n", model.texFiles[k].c_str()); return 1; }
-      fclose(ft);
+      int tw, th; std::vector<unsigned char> px;
+      if (!loadTexture(model.texFiles[k], tw, th, px)) { fprintf(stderr, "cannot read texture %s (.png, .jpg or a binary .ppm)\n", model.texFiles[k].c_str()); return 1; }
       P0.texOff[k] = (int)tex.size(); P0.texW[k] = tw; P0.texH[k] = th;
       for (size_t i = 0; i < (size_t)tw * th; i++) tex.push_back(make_uchar4(px[i * 3], px[i * 3 + 1], px[i * 3 + 2], 255));
     }
@@ -515,14 +548,15 @@ int run(int argc, char** argv) {
     kCombine<<<gs, bs>>>(Q, cur, remod);
     if (!A.nrm.empty()) {   // first-hit shading normals (the denoiser's guide), world space, averaged over the pixel
       std::vector<float4> nb(NP); EMBER_CK(cudaMemcpy(nb.data(), Q.guide, NP * 16, cudaMemcpyDeviceToHost));
-      writePFM(numbered(A.nrm, f), nb, W, H, 1.0f);
+      writeLinear(numbered(A.nrm, f), auxFmt(A.nrm), nb, W, H, 1.0f, true);
     }
-    const bool outHdr = endsWith(outPat, ".pfm") && !pipe;
+    const Fmt outFmtK = outFmt(outPat);
+    const bool outHdr = linearFmt(outFmtK) && !pipe;
     if (!A.hdr.empty() || outHdr) {   // linear radiance x exposure, before bloom/tone: 1.0 is about 80% grey after ACES
       std::vector<float4> hb(NP); EMBER_CK(cudaMemcpy(hb.data(), Q.hdr, NP * 16, cudaMemcpyDeviceToHost));
       fprintf(stderr, "hdr exposure %.6f\n", Q.exposure);   // bloom clamps the unexposed radiance at 200
-      if (!A.hdr.empty()) writePFM(numbered(A.hdr, f), hb, W, H, Q.exposure);
-      if (outHdr) writePFM(numbered(outPat, f), hb, W, H, Q.exposure);
+      if (!A.hdr.empty()) writeLinear(numbered(A.hdr, f), auxFmt(A.hdr), hb, W, H, Q.exposure);
+      if (outHdr) writeLinear(numbered(outPat, f), outFmtK, hb, W, H, Q.exposure);
     }
     kDown<<<gsS, bs>>>(Q);
     float sig[3] = {1.5f, 5.0f, 14.0f};
@@ -534,6 +568,7 @@ int run(int argc, char** argv) {
     auto tf1 = std::chrono::steady_clock::now();
     fprintf(stderr, "frame %d t=%.2f %.2fs\n", f, t, std::chrono::duration<double>(tf1 - tf0).count());
     if (pipe) fwrite(img.data(), 1, img.size(), pipe);
+    else if (outFmtK == Fmt::PNG) { if (!writePNG(numbered(outPat, f), img.data(), W, H)) return 1; }
     else if (!outHdr) {
       FILE* fp = fopen(numbered(outPat, f).c_str(), "wb");
       if (!fp) { fprintf(stderr, "cannot write %s\n", numbered(outPat, f).c_str()); return 1; }

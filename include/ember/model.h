@@ -31,7 +31,7 @@ struct Model {
   Mesh stat;                             // static triangles (world space)
   std::vector<SphH> sph;                 // static spheres; light >= 0 makes one the visible face of that light
   std::map<std::string, Proto> protos;   // the prototypes instances(t) places
-  std::vector<std::string> texFiles;     // image textures (binary PPM), P_IMAGE and Scene Patterns index them
+  std::vector<std::string> texFiles;     // image textures (.png, .jpg, binary .ppm), P_IMAGE and Scene Patterns index them
   std::vector<ember::LightDef> lights;
   ember::NearGrid grid;
   std::map<int, std::string> glowGroup;  // material -> the --lights group of its emission (default "emit")
