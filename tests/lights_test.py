@@ -58,6 +58,12 @@ for name, a, b, h, x0, z0 in [("square 1x1 at h=1, under the centre", 1, 1, 1, 0
     exp = RHO * L * F; got = centre(img); err = np.abs(got / exp - 1).max()
     check(err < 0.01, f"{name}: F = {F:.5f}; expected {exp.round(5)}, got {got.round(5)}, worst error {err*100:.3f}%")
 
+print("\nQuad light through a thin glass pane of tint 0.6: light sampling reaches it through the pane, so a")
+print("bounce through the pane must not count it again (the floor reads rho * L * F * 0.6, not more)")
+img = render("quad_test", ["--size", "32x32", "--spp", "16384", "--quad", "1,1,1,0,0", "--pane", "0.6"], "quad_pane")
+F = form_factor(-0.5, 0.5, -0.5, 0.5, 1); exp = RHO * L * F * 0.6; got = centre(img); err = np.abs(got / exp - 1).max()
+check(err < 0.01, f"through the pane: expected {exp.round(5)}, got {got.round(5)}, worst error {err*100:.3f}%")
+
 print("\nQuad light: seen directly (radiance L, no double counting with the floor's lighting above)")
 img = render("quad_test", ["--size", "32x32", "--spp", "256", "--cam", "0,0.3,0,0,1,0,20"], "quad_up")
 got = centre(img); check(np.abs(got / L - 1).max() < 0.002, f"from the front: {got.round(4)} expected {L}")

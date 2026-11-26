@@ -810,7 +810,9 @@ __global__ void renderKernel() {
       V3 w = bsdfSample(s, wo, R, wi, delta, trans);
       if (maxc(w) <= 0) break;
       T = T * w;
-      countEmit = delta;
+      // a delta bounce makes the next hit's emission count, except transmission through thin glass: light
+      // sampling already reached lights through it (shadow rays pass M_THIN), so the ray keeps its old rule
+      countEmit = delta && (s.type == M_THIN && trans ? countEmit : true);
       bounce++;
       if (bounce >= 3) { float q = fminf(0.95f, maxc(T) * (diffuseSeen ? lum(alb) * 3 + 0.3f : 1.0f)); if (R.f() > q) break; T = T / q; }
       V3 off = (dot(wi, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f;
