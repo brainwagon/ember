@@ -9,6 +9,7 @@ struct PostP {
   float4 *small, *small2, *bl[3];
   unsigned char* out;
   float exposure, fade, grain; unsigned seed; float bloom; float sigmaL;
+  V3 grade;   // per-channel multiplier after exposure and vignette (a colour cast)
 };
 
 __global__ void kResolve(PostP Q) {
@@ -144,8 +145,8 @@ __global__ void kTone(PostP Q) {
   c = c * Q.exposure;
   float vig = 1.0f - 0.55f * r2 * r2 * 4.0f;
   c = c * fmaxf(vig, 0.f);
-  // warm filmic grade
-  c = v3(c.x * 1.03f, c.y, c.z * 0.96f);
+  // colour grade
+  c = v3(c.x * Q.grade.x, c.y * Q.grade.y, c.z * Q.grade.z);
   V3 t = v3(aces(c.x), aces(c.y), aces(c.z));
   unsigned s = pcg(i * 1664525u + Q.seed);
   float g = (h01(s) + h01(s ^ 0x5bd1e995u) - 1.0f) * Q.grain;

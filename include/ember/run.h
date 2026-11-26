@@ -34,7 +34,8 @@
 //                                                with f.model.M(name)) and f.lights (one per m.light, all zero;
 //                                                set them with sphereLight/dirLight/spot), set the Scene
 //                                                parameters with f.params(your struct), and f.haze(light, sigma) for each
-//                                                spot light whose beam shows (a Haze: types.h).
+//                                                spot light whose beam shows (a Haze: types.h), and f.look (grain,
+//                                                bloom, colour cast).
 //                                                f.on("group") is false while --lights switches that group off.
 //                                                Ember applies --lights and --matmask after this returns.
 //     float  exposure(float t);                  multiplies --exposure (default 1)
@@ -88,6 +89,9 @@ inline bool inList(const std::string& set, const char* name, int idx) {
   return false;
 }
 
+// the finish a Scene can set per frame in frame(): film grain (amplitude, display units), bloom (the share of
+// the blurred image added back) and a colour cast, a multiplier per channel (1,1,1: none)
+struct Look { float grain = 0.012f, bloom = 0.09f; V3 grade = {1, 1, 1}; };
 struct Frame {
   float t; int index; const Model& model;
   std::vector<Mat> mats;       // the materials this frame (a copy of model.mats)
@@ -95,6 +99,7 @@ struct Frame {
   std::vector<Haze> hazes;     // the hazed spot lights (add with haze())
   alignas(16) float scene[16] = {};
   const std::string& lightSet;
+  Look look;                   // the finish (post)
   // light `light` (a spot: see spot()) carries a haze of density sigma per metre, followed reach metres from the camera
   void haze(int light, float sigma, float reach = 3.0f) { hazes.push_back(Haze{light, sigma, reach}); }
   bool on(const char* group) const { return lightSet.empty() || inList(lightSet, group, -1); }
@@ -491,7 +496,7 @@ int run(int argc, char** argv) {
     if constexpr (has_host_fade<S>::value) fade = scene.fade(t);
     Q.exposure = A.exposure * expo;
     Q.fade = fade;
-    Q.grain = 0.012f; Q.seed = f * 2654435761u; Q.bloom = 0.09f; Q.sigmaL = 4.0f;
+    Q.grain = fr.look.grain; Q.seed = f * 2654435761u; Q.bloom = fr.look.bloom; Q.sigmaL = 4.0f; Q.grade = fr.look.grade;
     kResolve<<<gs, bs>>>(Q);
     float4* cur = Q.col; float4* nxt = Q.col2;
     kDespeckle<<<gs, bs>>>(Q, cur, nxt, 1.6f, 0.02f); std::swap(cur, nxt);

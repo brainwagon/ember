@@ -287,7 +287,7 @@ __device__ void getSurf(const Hit& h, Ray r, float time, Surf& s) {
       float fx = fminf(fmaxf(x - x0, 0.f), 1.f), fy = fminf(fmaxf(y - y0, 0.f), 1.f);
       auto lin = [](uchar4 q) { auto c = [](unsigned char b) { float v = b / 255.0f; return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f); }; return v3(c(q.x), c(q.y), c(q.z)); };
       V3 c = lerp(lerp(lin(d[y0 * W + x0]), lin(d[y0 * W + x1]), fx), lerp(lin(d[y1 * W + x0]), lin(d[y1 * W + x1]), fx), fy);
-      s.alb = c * 0.85f;  // keep painted whites below 1
+      s.alb = c * M.p4;   // p4: brightness scale (below 1 keeps painted whites from reading as light sources)
       break; }
     case P_CHECK: {
       int a = (int)floorf(fu / M.p0) + (int)floorf(fv / M.p0);
