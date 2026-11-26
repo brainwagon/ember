@@ -36,3 +36,16 @@ OIDN is linked when found at `$OIDN_DIR` (default
 
 The Scene interface: `include/ember/run.h` (host side) and
 `include/ember/kernel.cuh` (device hooks).  Terms: `GLOSSARY.md`.
+
+## Skills for Claude Code
+
+`skills/` teaches an agent to use Ember: `ember-scene` (write a
+Scene), `ember-render` (build, render, view, disk) and
+`ember-diagnose` (a render that looks wrong).  Install them with
+
+    skills/install.sh
+
+which symlinks each `skills/ember-*` into `~/.claude/skills/` and is
+safe to run again.  `skills/check.sh` builds the skills' test Scene
+(`skills/ember-scene/tour.cu`, which uses every part of the Scene
+interface) and renders it.

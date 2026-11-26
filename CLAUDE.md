@@ -3,6 +3,15 @@ file built with `bin/ember-build SCENE.cu -o BINARY`.  The Scene
 interface is documented at the top of `include/ember/run.h` (host)
 and `include/ember/kernel.cuh` (device hooks).
 
+## Skills
+
+`skills/ember-scene`, `ember-render` and `ember-diagnose` teach an
+agent to write, render and debug a Scene; `skills/install.sh` links
+them into `~/.claude/skills/` (run it after a fresh clone).  When
+Ember's interface, options, limits or measured speeds change, update
+the skills and run `skills/check.sh`: a skill that says something
+false is worse than none.
+
 ## Agent skills
 
 ### Issue tracker
