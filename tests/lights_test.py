@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Lighting tests: the quad light against the analytic form factor, the Environment map against a furnace,
-and the map's importance sampling against uniform sampling.  Builds tests/quad_test.cu and tests/env_test.cu
+and the map's importance sampling (with BSDF sampling mixed in) against uniform sampling.  Builds tests/quad_test.cu and tests/env_test.cu
 and runs them (a GPU, a few minutes).   Run from anywhere:   python3 tests/lights_test.py [--arch sm_89]
 Exits non-zero if a check fails.  Numbers are printed so they can be reported.
 
@@ -84,19 +84,23 @@ for label, d in [("the sun", ry(sd, ROT)), ("the sun with the rotation's sign fl
     got = centre(img, 4).mean()
     check((got > 1000) if label == "the sun" else (got < 5), f"looking at {label}: {got:.2f}" + (" (the sun disc, radiance 2000 to 1800)" if label == "the sun" else " (sky)"))
 
-print("\nImportance sampling vs uniform sampling of the sun map (floor and sphere, direct light only, 32x32, 200000 spp, rotated 0.9 rad)")
-common = ["--map", "sun", "--scene", "floor", "--depth", "1", "--rot", str(ROT), "--cam", "3,3,4,0,0.3,0,40"]
-a = render("env_test", common + ["--size", "32x32", "--spp", "200000"], "is_a"); b = render("env_test", common + ["--size", "32x32", "--spp", "200000", "--uniform"], "is_b")
-ma, mb = a.mean((0, 1)), b.mean((0, 1)); diff = np.abs(mb / ma - 1).max()
-a2 = render("env_test", common + ["--size", "32x32", "--spp", "200000", "--seed", "7"], "is_a2")
-noise = np.abs(a2.mean((0, 1)) / ma - 1).max()
-check(diff < 0.01, f"mean radiance: importance {ma.round(5)}, uniform {mb.round(5)}, difference {diff*100:.3f}% (two importance runs differ by {noise*100:.3f}%)")
-SPP = 100000   # high enough that no pixel's noise reaches despeckle's factor (post.cuh), so it does not hide the uniform run's spikes
-def noise_var(extra):
-    r = [render("env_test", common + ["--size", "32x32", "--spp", str(SPP), "--seed", str(k)] + extra, f"v{k}") for k in (1, 2)]
-    return SPP * (0.5 * (r[0] - r[1]) ** 2).mean(), 0.5 * (r[0] + r[1]).mean()   # per-sample variance of a pixel, and the mean
-vi, mi = noise_var([]); vu, mu = noise_var(["--uniform"])
-print(f"        per-sample noise variance of a pixel (two seeds at {SPP} spp): importance {vi:.4g}, uniform {vu:.4g}: ratio {vu/vi:.0f}x  (image means {mi:.4f} and {mu:.4f})")
-check(vu / vi > 2, "importance sampling has less noise than uniform")
+for kind in ("diffuse", "glossy"):
+    print(f"\nImportance sampling vs uniform sampling of the sun map ({kind}: floor and sphere, direct light only, 32x32, 200000 spp, rotated 0.9 rad)")
+    common = ["--map", "sun", "--scene", "floor", "--depth", "1", "--rot", str(ROT), "--cam", "3,3,4,0,0.3,0,40"] + (["--glossy"] if kind == "glossy" else [])
+    a = render("env_test", common + ["--size", "32x32", "--spp", "200000"], "is_a"); b = render("env_test", common + ["--size", "32x32", "--spp", "200000", "--uniform"], "is_b")
+    ma, mb = a.mean((0, 1)), b.mean((0, 1)); diff = np.abs(mb / ma - 1).max()
+    a2 = render("env_test", common + ["--size", "32x32", "--spp", "200000", "--seed", "7"], "is_a2")
+    noise = np.abs(a2.mean((0, 1)) / ma - 1).max()
+    check(diff < 0.01, f"mean radiance: importance {ma.round(5)}, uniform {mb.round(5)}, difference {diff*100:.3f}% (two importance runs differ by {noise*100:.3f}%)")
+    SPP = 100000   # high enough that no pixel's noise reaches despeckle's factor (post.cuh), so it does not hide the uniform run's spikes
+    def noise_var(extra):
+        r = [render("env_test", common + ["--size", "32x32", "--spp", str(SPP), "--seed", str(k)] + extra, f"v{k}") for k in (1, 2)]
+        return SPP * (0.5 * (r[0] - r[1]) ** 2).mean(), 0.5 * (r[0] + r[1]).mean()   # per-sample variance of a pixel, and the mean
+    vi, mi = noise_var([]); vu, mu = noise_var(["--uniform"])
+    print(f"        per-sample noise variance of a pixel (two seeds at {SPP} spp): importance {vi:.4g}, uniform {vu:.4g}: ratio {vu/vi:.0f}x  (image means {mi:.4f} and {mu:.4f})")
+    check(vu / vi > 2, "importance sampling has less noise than uniform")
+    se = math.sqrt(vu / (200000 * 32 * 32)) / mu   # the standard error of the uniform run's image mean, relative (the 200000 spp runs above)
+    print(f"        the uniform run's own standard error is {se*100:.3f}% of the mean, so the {diff*100:.3f}% difference above is {diff/se:.1f} sigma")
+    check(diff / se < 4, "the difference between importance and uniform sampling is within the noise of the uniform run")
 
 print("\n" + ("all passed" if not fails else f"{fails} FAILED")); sys.exit(1 if fails else 0)

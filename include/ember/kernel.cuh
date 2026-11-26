@@ -559,6 +559,18 @@ __device__ __noinline__ bool envSample(Rnd& R, V3& wi, float& pdf, V3& Le) {
   return true;
 }
 
+// the pdf envSample has for direction d (per unit solid angle)
+__device__ __noinline__ float envPdf(V3 d) {
+  const int W = P.env.W, H = P.env.H;
+  if (P.env.uniform) return 1.0f / (4 * PI);
+  V3 m = envToMap(d);
+  float u = 0.5f + atan2f(m.x, -m.z) * (0.5f / PI), v = acosf(clampf(m.y, -1.f, 1.f)) * (1.0f / PI), st = sinf(v * PI);
+  const int i = min((int)(u * W), W - 1), j = min((int)(v * H), H - 1);
+  const float c0 = j ? __ldg(P.env.cdfCol + j - 1) : 0.f, c1 = __ldg(P.env.cdfCol + j);
+  const float* row = P.env.cdfRow + (size_t)j * W; const float r0 = i ? __ldg(row + i - 1) : 0.f, r1 = __ldg(row + i);
+  return st > 1e-6f ? (c1 - c0) * (r1 - r0) * W * H / (2 * PI * PI * st) : 0.f;
+}
+
 // ---- quad lights (L_QUAD): emitters that are not geometry, so camera and bounce rays test them here (a quad light
 // has no shadow and nothing hides behind it).  The front is the side cross(edge1, edge2) points to; the back of a
 // one-sided quad is not there for any ray.  Returns the nearest quad light a ray meets before tq (else -1), and its t
@@ -594,9 +606,20 @@ __device__ __noinline__ float lightTargetX(const Light& L, V3 p, V3 n, bool twoS
   const float om = fminf(A * fabsf(fl) * rsqrtf(d2) / d2, 2 * PI);
   return fmaxf(c + 0.05f, 0.f) * lum(L.L) * om;
 }
-// a point on the quad (uniform by area) or a direction from the map; pdf per unit solid angle
-__device__ __noinline__ bool sampleLightX(const Light& L, V3 p, Rnd& R, V3& wi, float& pdfd, float& tmax, V3& Le) {
-  if (L.type == L_ENV) { tmax = INF; return envSample(R, wi, pdfd, Le); }
+// a point on the quad (uniform by area) or a direction from the map; pdf per unit solid angle.  The map is sampled
+// by two strategies, one chosen at random: half the time by its luminance, half the time by the surface's BSDF (so
+// a glossy surface looks sharp in the sky, as a diffuse one finds the sun); sampleLights then weighs them by the
+// balance heuristic, 1 / (pdf of one + pdf of the other).  This is all inside the light's own sampling: a ray that
+// scattered on and misses still does not count the map (see the countEmit rule).  pdfd is the map's pdf only
+__device__ __noinline__ bool sampleLightX(const Light& L, const Surf& s, V3 wo, V3 p, Rnd& R, V3& wi, float& pdfd, float& tmax, V3& Le) {
+  if (L.type == L_ENV) {
+    tmax = INF;
+    if (P.env.uniform || R.f() < 0.5f) return envSample(R, wi, pdfd, Le);
+    bool delta, trans;
+    if (maxc(bsdfSample(s, wo, R, wi, delta, trans)) <= 0) return false;
+    Le = envRadiance(wi); pdfd = envPdf(wi);
+    return pdfd > 0;
+  }
   const V3 N = cross(L.sdir, L.e2); const float A = len(N);
   const float a = R.f(), b = R.f();
   const V3 dv = L.p + L.sdir * (a - 0.5f) + L.e2 * (b - 0.5f) - p; const float d2 = dot(dv, dv), d = sqrtf(d2);
@@ -665,7 +688,7 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
     pdfd = 1.0f / (2 * PI * (1 - cmax));
     tmax = INF;
   } else if (L.type >= L_QUAD) {
-    if (!sampleLightX(L, p, R, wi, pdfd, tmax, Le)) return v3(0);
+    if (!sampleLightX(L, s, wo, p, R, wi, pdfd, tmax, Le)) return v3(0);
   } else {
     V3 dv = L.p - p; float d2 = dot(dv, dv), d = sqrtf(d2);
     if (d <= L.r) return v3(0);
@@ -687,6 +710,7 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
   float pdfb;
   V3 f = bsdfEval(s, wo, wi, pdfb);
   if (maxc(f) <= 0) return v3(0);
+  if (L.type == L_ENV && !P.env.uniform) pdfd = 0.5f * (pdfd + pdfb);   // the two strategies of sampleLightX, balance heuristic
   V3 Tr = shadow<SC>(Ray{p + wi * 1e-4f, wi}, time, tmax, skip);
   if (maxc(Tr) <= 0) return v3(0);
   return f * Le * Tr * (W / pdfd);

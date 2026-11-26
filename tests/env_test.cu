@@ -2,6 +2,7 @@
 // Options: --map furnace|sun   the map this program writes itself, as an EXR, before the Scene loads it:
 //                               furnace: radiance 1 everywhere; sun: a dim sky, a dark ground and a small very bright sun disc
 //          --scene ball|floor   ball: a diffuse sphere (albedo 0.5) alone; floor: a floor and a sphere (albedo 0.6)
+//          --glossy             a rough metal sphere on a rough plastic floor (the map is then also sampled by the BSDF: see sampleLightX)
 //          --uniform            sample the sphere uniformly instead of by luminance (the importance sampling's reference)
 //          --rot R              turn the sky about y by R radians
 //          --depth N            diffuse vertices per path (the kernel clamps indirect light at 6, so tests that must be
@@ -15,11 +16,12 @@ inline V3 sunDir() { return norm(v3(0.4f, 0.6f, -0.5f)); }      // in the map's 
 
 struct EnvTest {
   static constexpr float fps = 24, duration = 1;
-  std::string map = "furnace", scene = "ball"; bool uniform = false; float rot = 0;
+  std::string map = "furnace", scene = "ball"; bool uniform = false, glossy = false; float rot = 0;
   void options(ember::Cli& cli) {
     cli.opt("--map", "furnace|sun", "which map to write and load", [this](const char* v) { map = v; });
     cli.opt("--scene", "ball|floor", "what to render", [this](const char* v) { scene = v; });
     cli.opt("--uniform", "", "sample the map uniformly (reference)", [this](const char*) { uniform = true; });
+    cli.opt("--glossy", "", "glossy materials", [this](const char*) { glossy = true; });
     cli.opt("--rot", "R", "turn the sky about y (radians)", [this](const char* v) { rot = (float)atof(v); });
     cli.opt("--depth", "N", "diffuse vertices per path", [&cli](const char* v) { cli.args.maxDepth = atoi(v); });
   }
@@ -38,8 +40,8 @@ struct EnvTest {
     }
     if (!ember::writeEXR("out/envtest.exr", px.data(), W, H)) exit(1);
     m.envMap("out/envtest.exr", 1.0f, rot); m.env.uniform = uniform;
-    int ball = m.add("ball", M_DIFFUSE, v3(scene == "ball" ? 0.5f : 0.6f));
-    int flo = m.add("floor", M_DIFFUSE, v3(0.6f));
+    int ball = glossy ? m.add("ball", M_METAL, v3(0.9f, 0.7f, 0.5f), 0.35f) : m.add("ball", M_DIFFUSE, v3(scene == "ball" ? 0.5f : 0.6f));
+    int flo = glossy ? m.add("floor", M_PLASTIC, v3(0.6f), 0.35f) : m.add("floor", M_DIFFUSE, v3(0.6f));
     m.sph.push_back(SphH{v3(0, scene == "ball" ? 0.0f : 0.5f, 0), scene == "ball" ? 1.0f : 0.5f, ball, -1});
     if (scene == "floor") quad(m.stat, v3(-50, 0, 50), v3(50, 0, 50), v3(50, 0, -50), v3(-50, 0, -50), flo);
   }
