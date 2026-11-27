@@ -187,6 +187,7 @@ struct Cli {
     opt("--frames", "A-B", "render frames A to B (default: the whole Scene)", [&](const char* v) { int a = 0, b = -1; int n = sscanf(v, "%d-%d", &a, &b); if (n < 2) b = a; A.from = a; A.to = b; });
     opt("--step", "N", "with --frames, every Nth frame", [&](const char* v) { A.step = std::max(1, atoi(v)); });
     opt("--spp", "N", "paths per pixel (64)", [&](const char* v) { A.spp = atoi(v); });
+    opt("--depth", "N", "diffuse or glossy bounces per path (2: direct light plus one bounce; 1: direct light only)", [&](const char* v) { A.maxDepth = std::max(1, atoi(v)); });
     opt("--pass", "N", "paths per pixel per kernel launch (4)", [&](const char* v) { A.pass = std::max(1, atoi(v)); });
     opt("--size", "WxH", "image size (1920x1080)", [&](const char* v) { if (sscanf(v, "%dx%d", &A.W, &A.H) != 2) { fprintf(stderr, "bad --size %s (WxH)\n", v); exit(2); } });
     opt("--cam", "px,py,pz,tx,ty,tz[,fov[,aperture]]", "camera by position, target, vertical FOV in degrees (50) and aperture radius in metres (0: pinhole)", [&](const char* v) {

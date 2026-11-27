@@ -5,7 +5,7 @@
 //          --glossy             a rough metal sphere on a rough plastic floor (the map is then also sampled by the BSDF: see sampleLightX)
 //          --uniform            sample the sphere uniformly instead of by luminance (the importance sampling's reference)
 //          --rot R              turn the sky about y by R radians
-//          --depth N            diffuse vertices per path (the kernel clamps indirect light at 6, so tests that must be
+//          --depth N            (Ember's own option) diffuse vertices per path (the kernel clamps indirect light at 6, so tests that must be
 //                               clean use 1: direct light only)
 #include <ember/run.h>
 
@@ -23,7 +23,6 @@ struct EnvTest {
     cli.opt("--uniform", "", "sample the map uniformly (reference)", [this](const char*) { uniform = true; });
     cli.opt("--glossy", "", "glossy materials", [this](const char*) { glossy = true; });
     cli.opt("--rot", "R", "turn the sky about y (radians)", [this](const char* v) { rot = (float)atof(v); });
-    cli.opt("--depth", "N", "diffuse vertices per path", [&cli](const char* v) { cli.args.maxDepth = atoi(v); });
   }
   void build(Model& m) {
     const int W = map == "sun" ? 1024 : 64, H = W / 2;
