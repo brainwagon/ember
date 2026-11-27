@@ -12,8 +12,9 @@
 struct Proto { Mesh m; std::vector<SphH> s; };          // a moving part's geometry, in its own frame
 struct PlacedInst { std::string proto; M34 X; };         // one placed instance of a prototype
 // camera by position, target, vertical field of view (degrees), aperture (the radius of the lens in metres,
-// the circumradius of its hexagon; 0 = pinhole) and focus distance (metres)
-struct Camera { V3 pos, tgt; float fov, aperture, focus; };
+// the circumradius of its hexagon; 0 = pinhole), focus distance (metres) and roll (degrees, a Dutch angle: positive
+// rolls the camera anticlockwise as seen from behind it, so the horizon tips down to the right; 0 = level)
+struct Camera { V3 pos, tgt; float fov, aperture, focus; float roll = 0; };
 
 namespace ember {
 // A light the Scene declares in build(); its index is its place in Model::lights.  The Scene sets what it

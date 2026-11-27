@@ -183,7 +183,7 @@ struct Args {
   int strategy = STRAT_MIS;                // how a diffuse or glossy vertex finds the lights (--strategy)
   bool despeckle = true;                   // post's firefly clamp (--despeckle off: measure the raw noise)
   float exposure = 1.0f, time = -1.0f;
-  bool camOverride = false; V3 cp, ct; float fov = 50, aperture = 0;
+  bool camOverride = false; V3 cp, ct; float fov = 50, aperture = 0, roll = 0;
 };
 struct Cli {
   Args args;
@@ -222,9 +222,9 @@ struct Cli {
     opt("--depth", "N", "diffuse or glossy bounces per path (2: direct light plus one bounce; 1: direct light only)", [&](const char* v) { A.maxDepth = std::max(1, atoi(v)); });
     opt("--pass", "N", "paths per pixel per kernel launch (4)", [&](const char* v) { A.pass = std::max(1, atoi(v)); });
     opt("--size", "WxH", "image size (1920x1080)", [&](const char* v) { if (sscanf(v, "%dx%d", &A.W, &A.H) != 2) { fprintf(stderr, "bad --size %s (WxH)\n", v); exit(2); } });
-    opt("--cam", "px,py,pz,tx,ty,tz[,fov[,aperture]]", "camera by position, target, vertical FOV in degrees (50) and aperture radius in metres (0: pinhole)", [&](const char* v) {
-      float c[8] = {0}; sscanf(v, "%f,%f,%f,%f,%f,%f,%f,%f", c, c + 1, c + 2, c + 3, c + 4, c + 5, c + 6, c + 7);
-      A.camOverride = true; A.cp = v3(c[0], c[1], c[2]); A.ct = v3(c[3], c[4], c[5]); A.fov = c[6] > 0 ? c[6] : 50; A.aperture = c[7]; });
+    opt("--cam", "px,py,pz,tx,ty,tz[,fov[,aperture[,roll]]]", "camera by position, target, vertical FOV in degrees (50), aperture radius in metres (0: pinhole) and roll in degrees (0: level)", [&](const char* v) {
+      float c[9] = {0}; sscanf(v, "%f,%f,%f,%f,%f,%f,%f,%f,%f", c, c + 1, c + 2, c + 3, c + 4, c + 5, c + 6, c + 7, c + 8);
+      A.camOverride = true; A.cp = v3(c[0], c[1], c[2]); A.ct = v3(c[3], c[4], c[5]); A.fov = c[6] > 0 ? c[6] : 50; A.aperture = c[7]; A.roll = c[8]; });
     opt("--time", "T", "show the Scene at time T seconds, whatever the frame number", [&](const char* v) { A.time = (float)atof(v); });
     opt("--out", "PATH", "output by extension: .png or .ppm display frames, .exr or .pfm linear HDR (radiance x exposure); %04d is the frame number", [&](const char* v) { A.out = v; });
     opt("--pipe", "\"CMD\"", "send raw rgb24 display frames to the stdin of CMD instead of a file (CMD must know the size)", [&](const char* v) { A.pipe = v; });
@@ -648,9 +648,13 @@ int run(int argc, char** argv) {
     if (nLt) { EMBER_CK(cudaMemcpy(dLights, all.data(), nLt * sizeof(Light), cudaMemcpyHostToDevice)); EMBER_CK(cudaMemcpy(dAlias, alias.data(), nLt * sizeof(LightAlias), cudaMemcpyHostToDevice)); }
     // ---- camera
     Camera c0 = scene.camera(t), c1 = scene.camera(t + shutter);
-    if (A.camOverride) { c0 = c1 = Camera{A.cp, A.ct, A.fov, 0, len(A.ct - A.cp)}; if (A.aperture > 0) c0.aperture = c1.aperture = A.aperture; }
+    if (A.camOverride) { c0 = c1 = Camera{A.cp, A.ct, A.fov, 0, len(A.ct - A.cp), A.roll}; if (A.aperture > 0) c0.aperture = c1.aperture = A.aperture; }
     auto mk = [&](const Camera& c) {
       Cam C; V3 fw = norm(c.tgt - c.pos), rt = norm(cross(fw, v3(0, 1, 0))), upv = cross(rt, fw);
+      if (c.roll != 0) {   // a Dutch angle: turn the frame about the view direction
+        const float r = c.roll * PI / 180.0f, cr = cosf(r), sr = sinf(r);
+        const V3 rt2 = rt * cr + upv * sr; upv = upv * cr - rt * sr; rt = rt2;
+      }
       float th = tanf(c.fov * 0.5f * PI / 180.0f);
       C.o = c.pos; C.w = fw; C.u = rt * (th * W / H); C.v = upv * th; return C; };
     Params p = P0;

@@ -87,9 +87,11 @@ int main(int c, char** v) { return ember::run<MyScene>(c, v); }
   `has_pattern<S>`, `has_shadowTint<S>`, `has_surface<S>`,
   `ember::has_host_frame<S>` ...): a wrong signature then fails the
   build (tested).
-- `camera(t)` returns `Camera{pos, tgt, fov, aperture, focus}`: fov is
-  vertical degrees, aperture the lens radius in metres (0 = pinhole),
-  focus a distance in metres.  Up is +y: a view exactly along y
+- `camera(t)` returns `Camera{pos, tgt, fov, aperture, focus, roll}`:
+  fov is vertical degrees, aperture the lens radius in metres (0 =
+  pinhole), focus a distance in metres, roll an optional Dutch angle
+  in degrees (positive tips the horizon down to the right; `--cam`
+  takes it as a ninth value).  Up is +y: a view exactly along y
   renders a flat frame (measured); offset the target by a millimetre.
   A turntable: `float a = a0 + 2 * PI * t / duration;` and
   `pos = tgt + v3(R * sinf(a), h, R * cosf(a))`; with `duration` one

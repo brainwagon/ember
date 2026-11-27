@@ -74,6 +74,15 @@ check(np.abs(got / exp - 1).max() < 0.01, f"from behind a one-sided light: the f
 img = render("quad_test", ["--size", "32x32", "--spp", "256", "--above", "--two"], "quad_two")
 got = centre(img); check(np.abs(got / L - 1).max() < 0.002, f"from behind a two-sided light: {got.round(4)} expected {L}")
 
+print("\nCamera roll (a Dutch angle): a 1.6 x 0.3 light seen from below lies along the frame level, and at roll 30")
+print("its long axis tips down to the right by 30 degrees (the principal axis of the lit pixels, y up)")
+def axis_angle(img):
+    m = img.mean(2) > 0.5 * L.mean(); ys, xs = np.nonzero(m); x = xs - xs.mean(); y = -(ys - ys.mean())
+    return math.degrees(0.5 * math.atan2(2 * (x * y).mean(), (x * x).mean() - (y * y).mean()))
+for roll, want in [(0, 0.0), (30, -30.0)]:
+    img = render("quad_test", ["--size", "96x96", "--spp", "16", "--quad", "1.6,0.3,1,0,0", "--cam", f"0,0.2,0,0,1,0.001,90,0,{roll}"], f"quad_roll{roll}")
+    got = axis_angle(img); check(abs(got - want) < 1.0, f"roll {roll}: the light's long axis at {got:.2f} degrees, expected {want:.0f}")
+
 print("\nQuad light hidden from the camera (ember::hidden): not seen, but lights the floor just the same")
 img = render("quad_test", ["--size", "32x32", "--spp", "256", "--hidden", "--cam", "0,0.3,0,0,1,0,20"], "quad_hidden_up")
 got = centre(img); check(np.abs(got).max() < 1e-6, f"from the front: {got.round(6)} expected black (nothing behind it)")
