@@ -74,7 +74,8 @@ struct Light {
   V3 p; float r;        // position (or direction for L_DIR), radius (or cos of half-angle for L_DIR)
   V3 L; int type;       // radiance
   V3 sdir; float cosOuter;  // spot axis (L_QUAD: first edge); cosOuter < -1 means omni
-  float cosInner; float power; int pad0, pad1;   // pad0: the sphere primitive of the light's visible face, or -1
+  float cosInner; float power; int pad0, camHidden;   // pad0: the sphere primitive of the light's visible face, or -1;
+                                                      // camHidden: an L_QUAD the camera does not see (it still lights)
   V3 e2; int twoSided;  // L_QUAD: second edge, and whether the back also emits
 };
 

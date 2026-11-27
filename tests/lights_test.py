@@ -74,6 +74,13 @@ check(np.abs(got / exp - 1).max() < 0.01, f"from behind a one-sided light: the f
 img = render("quad_test", ["--size", "32x32", "--spp", "256", "--above", "--two"], "quad_two")
 got = centre(img); check(np.abs(got / L - 1).max() < 0.002, f"from behind a two-sided light: {got.round(4)} expected {L}")
 
+print("\nQuad light hidden from the camera (ember::hidden): not seen, but lights the floor just the same")
+img = render("quad_test", ["--size", "32x32", "--spp", "256", "--hidden", "--cam", "0,0.3,0,0,1,0,20"], "quad_hidden_up")
+got = centre(img); check(np.abs(got).max() < 1e-6, f"from the front: {got.round(6)} expected black (nothing behind it)")
+img = render("quad_test", ["--size", "32x32", "--spp", "16384", "--hidden", "--quad", "1,1,1,0,0"], "quad_hidden")
+F = form_factor(-0.5, 0.5, -0.5, 0.5, 1); exp = RHO * L * F; got = centre(img); err = np.abs(got / exp - 1).max()
+check(err < 0.01, f"the floor under it: expected {exp.round(5)}, got {got.round(5)}, worst error {err*100:.3f}%")
+
 print("\nEnvironment furnace: diffuse sphere, albedo 0.5, under a uniform map of radiance 1 (48x48, 400000 spp, every pixel well inside the sphere)")
 img = render("env_test", ["--map", "furnace", "--size", "48x48", "--spp", "400000", "--cam", "0,0,4,0,0,0,36"], "furnace")
 H, W, _ = img.shape; ys, xs = np.mgrid[0:H, 0:W]; t = math.tan(math.radians(18))

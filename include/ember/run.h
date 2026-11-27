@@ -137,6 +137,10 @@ inline Light dirLight(V3 dir, float halfAngle, V3 L) { Light l{}; l.p = dir; l.r
 // its radiance (a quad light facing them), shadow rays and other surfaces ignore it
 inline Light quadLight(V3 c, V3 e1, V3 e2, V3 L, bool twoSided = false) { Light l{}; l.p = c; l.sdir = e1; l.e2 = e2; l.L = L; l.type = L_QUAD; l.cosOuter = -2; l.pad0 = -1; l.twoSided = twoSided; return l; }
 inline Light& spot(Light& l, V3 axis, float outer, float inner) { l.sdir = axis; l.cosOuter = cosf(outer); l.cosInner = cosf(inner); return l; }
+// a quad light the camera does not see (a softbox that comes into a wide or orbiting shot): it still lights the scene,
+// shows in mirrors and glass and to every ray that has scattered; only rays straight from the camera pass through it.
+// (Such a ray also misses any quad light behind it: quadHit keeps the nearest one.)
+inline Light hidden(Light l) { l.camHidden = 1; return l; }
 
 // is `name` in the comma list `set` (names, light indices or ranges "a-b" of them; idx < 0: no index)
 inline bool inList(const std::string& set, const char* name, int idx) {

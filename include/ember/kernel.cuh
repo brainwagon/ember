@@ -587,12 +587,13 @@ __device__ __noinline__ float envPdf(V3 d) {
 
 // ---- quad lights (L_QUAD): emitters that are not geometry, so camera and bounce rays test them here (a quad light
 // has no shadow and nothing hides behind it).  The front is the side cross(edge1, edge2) points to; the back of a
-// one-sided quad is not there for any ray.  Returns the nearest quad light a ray meets before tq (else -1), and its t
-__device__ __noinline__ int quadHit(Ray r, float& tq) {
+// one-sided quad is not there for any ray.  Returns the nearest quad light a ray meets before tq (else -1), and its t.
+// camera: the ray comes straight from the camera, which does not see a quad light marked camHidden (hidden(), run.h)
+__device__ __noinline__ int quadHit(Ray r, float& tq, bool camera = false) {
   int best = -1;
   for (int k = 0; k < P.nQuad; k++) {
     const Light& L = P.lights[P.quad[k]];
-    if (maxc(L.L) <= 0) continue;
+    if (maxc(L.L) <= 0 || (camera && L.camHidden)) continue;
     const V3 N = cross(L.sdir, L.e2); const float dn = dot(N, r.d), nn = dot(N, N);
     if (fabsf(dn) < 1e-12f * sqrtf(nn) || (dn > 0 && !L.twoSided)) continue;
     const float t = dot(N, L.p - r.o) / dn;
@@ -845,7 +846,7 @@ __device__ inline void renderPixel(int x, int y) {   // device-only: it calls __
       bool hitAny = trace<SC>(r, time, h);
       if (passes == 0 && P.nHaze > 0) LB += T * hazeAll(r, hitAny ? h.t : INF, R, time);
       if (P.nQuad) {   // a quad light nearer than the geometry: an emitter that ends the path, counted like a sphere light's face
-        float tq = hitAny ? h.t : INF; int ql = quadHit(r, tq);
+        float tq = hitAny ? h.t : INF; int ql = quadHit(r, tq, bounce == 0);
         if (ql >= 0) {
           if (passes == 0) depth = tq;
           // after a diffuse or glossy vertex, MIS weighs the hit against light sampling (misO: the ray may have passed M_ADDITIVE)

@@ -26,7 +26,7 @@ power by which lights are picked (the film's fire 2.0, headlight
 | sphere | `sphereLight(p, r, L)` | a ball of radiance `L` |
 | spot | `spot(light, axis, outer, inner)` on a sphere light | cone half angles in radians; fades between |
 | distant (sun, moon) | `dirLight(dirTowardsLight, halfAngle, L)` | a disc; a sun is half angle 0.0047 (real) to 0.026 (`materials.cu`) |
-| quad (softbox, panel, window) | `quadLight(centre, e1, e2, L, twoSided=false)` | edge vectors at full length; emits to the side `cross(e1, e2)` points to; not geometry: casts no shadow, the ceiling needs no hole; seen by camera and bounce rays; at most 16 |
+| quad (softbox, panel, window) | `quadLight(centre, e1, e2, L, twoSided=false)` | edge vectors at full length; emits to the side `cross(e1, e2)` points to; not geometry: casts no shadow, the ceiling needs no hole; seen by camera and bounce rays (`hidden(quadLight(...))`: not by the camera, so a softbox can sit in shot); at most 16 |
 | Environment map | `m.envMap(path, scale, rotY)` | below |
 
 Every light is sampled directly (resampled importance sampling) and
