@@ -81,7 +81,7 @@ constexpr int cudaSuccess = 0;
 constexpr int cudaMemcpyHostToDevice = 1;
 constexpr int cudaMemcpyDeviceToHost = 2;
 constexpr int cudaMemcpyDeviceToDevice = 3;
-typedef void* cudaStream_t;
+typedef struct CUstream_st* cudaStream_t;
 
 inline const char* cudaGetErrorString(cudaError_t) { return "success"; }
 inline cudaError_t cudaGetLastError() { return cudaSuccess; }

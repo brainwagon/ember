@@ -503,13 +503,19 @@ int run(int argc, char** argv) {
     if (!pipe) { fprintf(stderr, "cannot start %s\n", A.pipe.c_str()); return 1; }
   } else if (f0 != f1 && outPat.find('%') == std::string::npos) { fprintf(stderr, "--out needs %%04d to write more than one frame\n"); return 2; }
   dim3 bs(16, 8), gs((W + 15) / 16, (H + 7) / 8), gsS((SW + 15) / 16, (SH + 7) / 8);
-  // ---- optional Intel Open Image Denoise (CUDA device, sharing our device buffers)
+  // ---- optional Intel Open Image Denoise (CUDA device on GPU, CPU device on host)
   const bool useOidn = A.denoiser == "oidn";
 #ifdef HAVE_OIDN
   OIDNDevice odev = nullptr; OIDNFilter ofilt = nullptr; float4 *oIn = nullptr, *oOut = nullptr;
   if (useOidn) {
+#ifdef __CUDACC__
     int devId = 0; cudaStream_t strm = 0;
     odev = oidnNewCUDADevice(&devId, &strm, 1);
+    const char* odevName = "CUDA";
+#else
+    odev = oidnNewDevice(OIDN_DEVICE_TYPE_CPU);
+    const char* odevName = "CPU";
+#endif
     oidnCommitDevice(odev);
     EMBER_CK(cudaMalloc(&oIn, NP * 16)); EMBER_CK(cudaMalloc(&oOut, NP * 16));
     ofilt = oidnNewFilter(odev, "RT");
@@ -522,7 +528,7 @@ int run(int argc, char** argv) {
     oidnCommitFilter(ofilt);
     const char* msg;
     if (oidnGetDeviceError(odev, &msg) != OIDN_ERROR_NONE) { fprintf(stderr, "OIDN: %s\n", msg); return 1; }
-    fprintf(stderr, "denoiser: OIDN %d.%d.%d on CUDA\n", oidnGetDeviceInt(odev, "versionMajor"), oidnGetDeviceInt(odev, "versionMinor"), oidnGetDeviceInt(odev, "versionPatch"));
+    fprintf(stderr, "denoiser: OIDN %d.%d.%d on %s\n", oidnGetDeviceInt(odev, "versionMajor"), oidnGetDeviceInt(odev, "versionMinor"), oidnGetDeviceInt(odev, "versionPatch"), odevName);
   }
 #else
   if (useOidn) { fprintf(stderr, "this build has no OIDN support (rebuild with OIDN_DIR set)\n"); return 1; }
@@ -725,6 +731,10 @@ int run(int argc, char** argv) {
     }
   }
   if (pipe) { int rc = pclose(pipe); if (rc) { fprintf(stderr, "%s failed %d\n", A.pipe.c_str(), rc); return 1; } }
+#ifdef HAVE_OIDN
+  if (ofilt) oidnReleaseFilter(ofilt);
+  if (odev) oidnReleaseDevice(odev);
+#endif
   return 0;
 }
 

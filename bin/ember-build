@@ -25,10 +25,22 @@ if [ "$TARGET" = "auto" ]; then
   fi
 fi
 
-OIDN_DIR=${OIDN_DIR:-$HOME/oidn-2.3.3.x86_64.linux}
+if [ -z "${OIDN_DIR:-}" ]; then
+  for cand in /opt/homebrew/opt/open-image-denoise /usr/local/opt/open-image-denoise "$HOME/oidn-2.3.3.x86_64.linux"; do
+    if [ -f "$cand/include/OpenImageDenoise/oidn.h" ]; then
+      OIDN_DIR=$cand
+      break
+    fi
+  done
+  OIDN_DIR=${OIDN_DIR:-$HOME/oidn-2.3.3.x86_64.linux}
+fi
 EXTRA=()
 if [ -f "$OIDN_DIR/include/OpenImageDenoise/oidn.h" ]; then
-  EXTRA=(-DHAVE_OIDN -I"$OIDN_DIR/include" -L"$OIDN_DIR/lib" -lOpenImageDenoise -Xlinker -rpath="$OIDN_DIR/lib")
+  if [ "$TARGET" = "cpu" ]; then
+    EXTRA=(-DHAVE_OIDN -I"$OIDN_DIR/include" -L"$OIDN_DIR/lib" -lOpenImageDenoise -Wl,-rpath,"$OIDN_DIR/lib")
+  else
+    EXTRA=(-DHAVE_OIDN -I"$OIDN_DIR/include" -L"$OIDN_DIR/lib" -lOpenImageDenoise -Xlinker -rpath="$OIDN_DIR/lib")
+  fi
   echo "building with OIDN from $OIDN_DIR"
 else
   echo "OIDN not found at $OIDN_DIR: building without it (--denoiser oidn unavailable)"
