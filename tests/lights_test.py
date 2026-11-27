@@ -128,17 +128,26 @@ a = render("mis_test", spot + ["--strategy", "light"], "spot_light"); b = render
 lit = a.sum(2) > 0.02 * np.percentile(a.sum(2), 99.5); ratio = b[lit].sum() / a[lit].sum()
 check(abs(ratio - 1) < 0.01, f"spot 20/10 degrees: {ratio:.4f}")
 
-print("\nMultiple importance sampling (--strategy mis, the default) of a quad light on metal of roughness 0.1, whose")
-print("highlight light sampling finds badly: the mean over the lit pixels agrees with light sampling and with bsdf, and the")
-print("noise is far lower (two seeds each, 64x64 at 4096 spp)")
-for depth in ("1", "2"):   # 1: the last vertex's quadProbe; 2: the scattered ray traced on, weighed at its next hit
-    q = ["--light", "quad", "--mat", "metal", "--rough", "0.1", "--size", "64x64", "--spp", "4096", "--depth", depth, "--despeckle", "off"]
-    r = {st: [render("mis_test", q + ["--strategy", st, "--seed", str(k)], f"q_{st}{k}") for k in (1, 2)] for st in ("light", "mis", "bsdf")}
-    lit = r["light"][0].sum(2) > 0.02 * np.percentile(r["light"][0].sum(2), 99.5)
-    tot = {st: 0.5 * (r[st][0][lit].sum() + r[st][1][lit].sum()) for st in r}
-    var = {st: ((r[st][0] - r[st][1])[lit] ** 2).mean() for st in r}   # twice the per-pixel variance of one render
-    check(abs(tot["mis"] / tot["light"] - 1) < 0.01 and abs(tot["mis"] / tot["bsdf"] - 1) < 0.01,
-          f"--depth {depth}: mis / light {tot['mis'] / tot['light']:.4f}, mis / bsdf {tot['mis'] / tot['bsdf']:.4f}")
-    check(var["mis"] < var["light"] / 10, f"--depth {depth}: per-pixel variance mis / light {var['mis'] / var['light']:.3f} (measured 0.003)")
+print("\nMultiple importance sampling (--strategy mis, the default) on metal of roughness 0.1, whose highlight light")
+print("sampling finds badly: the mean over the lit pixels agrees with light sampling and with bsdf, and the noise is")
+print("lower (two seeds each, 64x64 at 4096 spp).  Measured variance mis / light: quad 0.003, sphere 0.12, map 0.24-0.38")
+for what, lt, vmax in [("quad 1 m", ["--light", "quad"], 0.1), ("sphere light's face r 0.15", ["--light", "sphere"], 0.3),
+                       ("Environment map, sun 2 deg", ["--light", "env", "--sunr", "2"], 0.6)]:
+    for depth in ("1", "2"):   # 1: the last vertex's misProbe; 2: the scattered ray traced on, weighed at its next hit
+        q = lt + ["--mat", "metal", "--rough", "0.1", "--size", "64x64", "--spp", "4096", "--depth", depth, "--despeckle", "off"]
+        r = {st: [render("mis_test", q + ["--strategy", st, "--seed", str(k)], f"q_{st}{k}") for k in (1, 2)] for st in ("light", "mis", "bsdf")}
+        lit = r["light"][0].sum(2) > 0.02 * np.percentile(r["light"][0].sum(2), 99.5)
+        tot = {st: 0.5 * (r[st][0][lit].sum() + r[st][1][lit].sum()) for st in r}
+        var = {st: ((r[st][0] - r[st][1])[lit] ** 2).mean() for st in r}   # twice the per-pixel variance of one render
+        check(abs(tot["mis"] / tot["light"] - 1) < 0.01 and abs(tot["mis"] / tot["bsdf"] - 1) < 0.01,
+              f"{what}, --depth {depth}: mis / light {tot['mis'] / tot['light']:.4f}, mis / bsdf {tot['mis'] / tot['bsdf']:.4f}")
+        check(var["mis"] < var["light"] * vmax, f"{what}, --depth {depth}: per-pixel variance mis / light {var['mis'] / var['light']:.3f} (below {vmax})")
+
+print("\nA sphere light's face that is not its light's sphere (MIS would weigh the wrong ball): Ember warns")
+r = subprocess.run(["out/mis_test", "--still", "0", "--size", "16x16", "--spp", "1", "--light", "sphere", "--facemiss", "--out", "out/facemiss.ppm"], capture_output=True, text=True)
+warn = [l for l in r.stderr.splitlines() if "is not its sphere" in l]
+check(len(warn) == 1, "the warning, once: " + (warn[0][:110] if warn else "(none)"))
+r = subprocess.run(["out/mis_test", "--still", "0", "--size", "16x16", "--spp", "1", "--light", "sphere", "--out", "out/facemiss.ppm"], capture_output=True, text=True)
+check("is not its sphere" not in r.stderr, "no warning for a face that matches")
 
 print("\n" + ("all passed" if not fails else f"{fails} FAILED")); sys.exit(1 if fails else 0)

@@ -96,13 +96,14 @@ constexpr int MAX_QUAD = 16;
 // sky about y (see envDir in kernel.cuh).  cdfRow[y * W + x]: the share of row y up to and including texel x
 // (its last is 1); cdfCol[y]: the share of rows up to and including y.  uniform: sample the sphere uniformly
 // instead (for tests only: it must give the same image, noisier).
-struct EnvMap { const float4* rgb; const float* cdfRow; const float* cdfCol; int W, H; float cr, sr, scale; int uniform; };
+struct EnvMap { const float4* rgb; const float* cdfRow; const float* cdfCol; int W, H; float cr, sr, scale; int uniform; int light; };   // light: its index in Params::lights
 
 // --debug N: what the picture shows instead of the finished render (post.cuh kDebug; names in run.h usage)
 enum DebugView { DBG_BEAUTY = 0, DBG_ALBEDO, DBG_NORMAL, DBG_DEPTH, DBG_EMISSION, DBG_LIGHTING, DBG_COUNT };
 
 // --strategy: how a diffuse or glossy vertex finds the lights (kernel.cuh, the path loop)
-// mis: light sampling and the scattered ray, weighed by multiple importance sampling (quad lights; the others as light)
+// mis: light sampling and the scattered ray, weighed by multiple importance sampling (at metal and plastic; quads,
+// sphere lights with a face and the Environment map)
 enum Strategy { STRAT_LIGHT = 0, STRAT_BSDF = 1, STRAT_MIS = 2 };
 
 struct Cam { V3 o, u, v, w; };  // w forward, u right, v up (scaled by tan(fov/2), aspect)
@@ -121,6 +122,7 @@ struct Params {
   const uchar4* texData; int nTex; int texOff[16], texW[16], texH[16];
   int nHaze; Haze haze[MAX_HAZE];   // the hazed spot lights this frame (Frame::haze in run.h)
   int nQuad; int quad[MAX_QUAD];    // the L_QUAD lights, by index in `lights`: they are not geometry, so rays test them here
+  int nFace;                        // sphere lights (on) with a visible face: MIS has something a scattered ray can hit
   EnvMap env;                       // the Environment map (env.W = 0: none)
 };
 // store a Scene's parameter block in Params (host side)

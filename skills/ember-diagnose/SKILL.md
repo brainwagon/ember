@@ -61,9 +61,10 @@ clean score is not proof; pair it with an analytic test (story 2).
   a render over those pixels ("rail pixels" in the story).
 - `--strategy` is how diffuse and glossy surfaces find the lights.
   `mis` (the default) weighs light sampling against the scattered ray
-  for quad lights seen by metal or plastic; `light` is light sampling
-  alone (Ember before MIS); `bsdf` only the scattered ray, which
-  counts every emitter it hits.  All three must agree: they do to
+  at metal and plastic, for quads, sphere lights' faces and the
+  Environment map; `light` is light sampling alone (Ember before
+  MIS); `bsdf` only the scattered ray, which counts every emitter it
+  hits.  All three must agree: they do to
   0.2% (`tests/mis_measure.py`), so a difference is a bug.  Under
   `bsdf` a sphere light without a face, or a sun the Scene's
   `environment` hook does not show, goes dark.
@@ -150,15 +151,17 @@ or more, or `--denoiser none` to see the raw noise).
 
 **Grainy highlights on polished metal.**  Light sampling rarely
 lands in a narrow reflection lobe, so metal at `rough` 0.07 to about
-0.2 reflecting a large light is noisy unless MIS covers it.  It does
-for quad lights (measured, error at equal time against light
-sampling under a 1 m quad: metal 0.1, 42 times less; metal 0.2,
-2.8; plastic 0.2, 2.1; diffuse and `rough` 0.4, no change;
-`tests/mis_measure.py`).
-Sphere lights and the Environment map are not yet covered (issue
-#1): a polished reflection of one stays grainy.  Make the light a
-quad, add spp, or go below `rough` 0.07 (a mirror, which follows the
-reflected ray).
+0.2 reflecting a large light is noisy; MIS (the default) fixes most
+of it.  Measured, error at equal time against `--strategy light`
+(`tests/mis_measure.py`, default `--depth 2`): metal 0.1 under a 1 m
+quad, 41 times less; under a sphere lamp of radius 0.15 (with its
+face), 3.7; the Environment map's sun on metal or plastic, 1.6 to
+2.5; diffuse, no change.  Left grainy: a sphere light without a face
+(MIS needs a ray to hit something: give it one), a sun from
+`dirLight`, a light seen through a pane, and, on a path's last
+bounce, glossy surfaces of `rough` 0.3 and up (MIS there costs a ray
+and gained nothing measurable).  Otherwise add spp, or go below
+`rough` 0.07 (a mirror, which follows the reflected ray).
 
 **Slow frames.**  Time two frames before an hour-long range.  Isolate:
 `--cam` and `--time` to find what costs (the film runs 1.3 s with the

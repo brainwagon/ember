@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Measure the noise of Ember's ways of lighting a diffuse or glossy vertex (issue #1, multiple importance sampling):
 light sampling (--strategy light), BSDF sampling alone (--strategy bsdf: the scattered ray counts every emitter it
-hits) and the two weighed by MIS (--strategy mis; quad lights only so far, the others as light).  Builds
+hits) and the two weighed by MIS (--strategy mis, the default: at metal and plastic, for quads, sphere lights with a
+face and the Environment map).  Builds
 tests/mis_test.cu (a floor under one light; see there) and, for each case, renders the three and prints:
 
   x/light the render's mean over the lit pixels / light sampling's, with its standard error: the strategies must agree
@@ -14,8 +15,10 @@ tests/mis_test.cu (a floor under one light; see there) and, for each case, rende
 Bias and variance come from 8 renders of each case with different --seed at 512 spp: each render's mean has caught
 the rare hits (a small light found by the BSDF), which a variance taken over single samples underestimates; the
 per-pixel variance is pooled over a 5x5 window.  The bias's error is the spread of the 8 renders.  Every render is
---depth 1 (direct light only: no clamp of indirect light), --denoiser none and --despeckle off (no firefly clamp: the
-raw noise).  Run from anywhere: python3 tests/mis_measure.py [--arch sm_89] [--quick] [--only quad|sphere|spot|env].
+--depth 1 (direct light only: no clamp of indirect light; and the vertex is the path's last, where MIS costs a ray;
+--depth 2, the default render's, makes it the first: the floor cannot light itself, so nothing else changes),
+--denoiser none and --despeckle off (no firefly clamp: the raw noise).
+Run from anywhere: python3 tests/mis_measure.py [--arch sm_89] [--quick] [--only quad|sphere|spot|env] [--depth N].
 A GPU, about fifteen minutes for all.
 """
 import os, re, subprocess, sys
@@ -27,7 +30,8 @@ QUICK = "--quick" in sys.argv
 os.makedirs(os.path.join(ROOT, "out/mis"), exist_ok=True); os.chdir(ROOT)
 SIZE, SPP, K = "128x128", 512, 8        # the noise: K independent renders (seeds) of SPP samples per pixel
 TSIZE = "384x384"                        # the timing: big enough to fill the GPU
-BASE = ["--depth", "1", "--denoiser", "none", "--despeckle", "off", "--still", "0", "--pass", "16"]
+DEPTH = sys.argv[sys.argv.index("--depth") + 1] if "--depth" in sys.argv else "1"   # 1: every vertex is a path's last
+BASE = ["--depth", DEPTH, "--denoiser", "none", "--despeckle", "off", "--still", "0", "--pass", "16"]
 
 def read_pfm(path):
     with open(path, "rb") as f:

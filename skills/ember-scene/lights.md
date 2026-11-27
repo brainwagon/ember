@@ -35,16 +35,21 @@ or one only mirrored, refracted or passed through, counts the
 emitter it hits; a ray that scattered off a diffuse or glossy
 surface does not, because light sampling already covers it.  One
 exception, automatic: a ray scattered off metal or plastic that hits
-a quad light counts it in part, weighed against light sampling
-(multiple importance sampling), which clears glossy reflections of
-softboxes and panels (`--strategy` in ember-diagnose).
+a quad light, a sphere light's face or the Environment map counts it
+in part, weighed against light sampling (multiple importance
+sampling), which clears glossy reflections of lights (`--strategy`
+in ember-diagnose).  A sphere light without a face, and a sun, stay
+light sampling's alone.
 
 **A sphere light is invisible unless the Scene places its face**:
 a sphere in `m.sph` with `light = index` and an `M_EMIT` material
 flagged `MF_NEE` (see `tour.cu`'s lamp).  The light's radiance
 (from `frame()`) is what the face shows, the same from every angle:
 seen directly it is a flat bright disc, exactly what light sampling
-delivers (`tests/lights_test.py` checks both).
+delivers (`tests/lights_test.py` checks both).  The face must be the
+light's own ball, the same centre and radius each frame: Ember warns
+(`light N's face ... is not its sphere`) when they differ by more
+than 1%, as reflections of it would come out wrong.
 
 ## Units and exposure
 

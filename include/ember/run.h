@@ -208,7 +208,7 @@ struct Cli {
     opt("--nrm", "PATH", "also write the first-hit shading normals: .exr (half float), .pfm, or .png (n/2 + 1/2)", [&](const char* v) { A.nrm = v; });
     opt("--seed", "N", "offset the path-sampling seed (0)", [&](const char* v) { A.seed = (unsigned)strtoul(v, nullptr, 10); });
     opt("--lights", "G1,G2,...", "keep only these light groups (the Scene's names, or indices and ranges a-b); emit: every other glowing material and the Environment; env: the Environment map alone", [&](const char* v) { A.lights = v; });
-    opt("--strategy", "mis|light|bsdf", "how a diffuse or glossy surface finds the lights (mis): mis: light sampling and the scattered ray weighed by multiple importance sampling (quad lights; the others as light); light: light sampling; bsdf: only the scattered ray, which counts every emitter it hits (for measuring noise; a light no ray can hit, such as a sphere light without a face or a sun the Scene's environment does not show, goes dark)", [&](const char* v) {
+    opt("--strategy", "mis|light|bsdf", "how a diffuse or glossy surface finds the lights (mis): mis: at metal and plastic, light sampling and the scattered ray weighed by multiple importance sampling (quads, sphere lights with a face, the Environment map); light: light sampling; bsdf: only the scattered ray, which counts every emitter it hits (for measuring noise; a light no ray can hit, such as a sphere light without a face or a sun the Scene's environment does not show, goes dark)", [&](const char* v) {
       std::string s = v; if (s == "mis") A.strategy = STRAT_MIS; else if (s == "light") A.strategy = STRAT_LIGHT; else if (s == "bsdf") A.strategy = STRAT_BSDF; else { fprintf(stderr, "bad --strategy %s (mis, light or bsdf)\n", v); exit(2); } });
     opt("--despeckle", "on|off", "post's firefly clamp, before --hdr (on); off keeps the raw samples, for measuring noise", [&](const char* v) {
       std::string s = v; if (s == "on") A.despeckle = true; else if (s == "off") A.despeckle = false; else { fprintf(stderr, "bad --despeckle %s (on or off)\n", v); exit(2); } });
@@ -504,6 +504,7 @@ int run(int argc, char** argv) {
   if (useOidn) { fprintf(stderr, "this build has no OIDN support (rebuild with OIDN_DIR set)\n"); return 1; }
 #endif
   bool gridDone = false;
+  std::vector<bool> faceWarned(nL, false);
   for (int f = f0; f <= f1; f += A.step) {
     auto tf0 = std::chrono::steady_clock::now();
     const float t = A.time >= 0 ? A.time : f / FPS;
@@ -511,7 +512,16 @@ int run(int argc, char** argv) {
     Frame fr{t, f, model, model.mats, std::vector<Light>(nL), {}, {}, A.lights};
     if constexpr (has_host_frame<S>::value) scene.frame(t, fr);
     std::vector<Mat>& mats = fr.mats;
-    for (int i = 0; i < (int)model.sph.size(); i++) if (model.sph[i].light >= 0) fr.lights[model.sph[i].light].pad0 = sphRemap[i];   // a light's visible face
+    for (int i = 0; i < (int)model.sph.size(); i++) if (model.sph[i].light >= 0) {   // a light's visible face
+      const SphH& fs = model.sph[i]; Light& l = fr.lights[fs.light]; l.pad0 = sphRemap[i];
+      // multiple importance sampling weighs a ray that hits the face against light sampling, which samples the light's
+      // own sphere: the two must be the same ball
+      if (l.type == L_SPHERE && (len(fs.c - l.p) > 0.01f * fs.r || fabsf(fs.r - l.r) > 0.01f * fs.r) && !faceWarned[fs.light]) {
+        faceWarned[fs.light] = true;
+        fprintf(stderr, "frame %d: light %d's face (m.sph %d, centre %g %g %g, radius %g) is not its sphere (%g %g %g, %g): reflections of it will be wrong\n",
+                f, fs.light, i, fs.c.x, fs.c.y, fs.c.z, fs.r, l.p.x, l.p.y, l.p.z, l.r);
+      }
+    }
     if (!A.lights.empty()) {   // --lights: switch groups off
       for (size_t k = 0; k < mats.size(); k++) { auto g = model.glowGroup.find((int)k); if (!fr.on(g == model.glowGroup.end() ? "emit" : g->second.c_str())) mats[k].e = v3(0); }
       for (int i = 0; i < nL; i++) {
@@ -586,7 +596,8 @@ int run(int argc, char** argv) {
       const bool on = fr.on("env") || fr.on("emit");   // --lights keeps the map with "env" or "emit"
       e.L = v3(on ? envH.meanLum * model.env.scale : 0.0f); P0.env.scale = on ? model.env.scale : 0.0f;
       all.push_back(e);
-    }
+      P0.env.light = (int)all.size() - 1;
+    } else P0.env.light = -1;
     for (Light& l : all) if (l.type == L_QUAD && !(len(cross(l.sdir, l.e2)) > 0)) l.L = v3(0);   // a degenerate quad shines nowhere
     std::vector<float> pw(nLt); float tot = 0;
     for (int i = 0; i < nLt; i++) {
@@ -611,7 +622,8 @@ int run(int argc, char** argv) {
     Params p = P0;
     p.mats = dMats; p.lights = dLights; p.lightAlias = dAlias; p.nLights = nLt; p.inst = dInst; p.tlas = dTlas; p.tlasIdx = dTlasIdx;
     p.W = W; p.H = H; p.cam0 = mk(c0); p.cam1 = mk(c1); p.aperture = c0.aperture; p.focus = c0.focus; p.time0 = t; p.shutter = shutter;
-    p.nHaze = 0; p.nQuad = 0; p.env = P0.env;
+    p.nHaze = 0; p.nQuad = 0; p.env = P0.env; p.nFace = 0;
+    for (int i = 0; i < nL; i++) if (all[i].type == L_SPHERE && all[i].pad0 >= 0 && maxc(all[i].L) > 0) p.nFace++;
     for (int i = 0; i < nL; i++) if (all[i].type == L_QUAD && maxc(all[i].L) > 0) {
       if (p.nQuad == MAX_QUAD) { fprintf(stderr, "more than %d quad lights\n", MAX_QUAD); return 1; }
       p.quad[p.nQuad++] = i;

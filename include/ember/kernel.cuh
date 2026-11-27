@@ -614,15 +614,24 @@ __device__ __noinline__ float lightTargetX(const Light& L, V3 p, V3 n, bool twoS
   const float om = fminf(A * fabsf(fl) * rsqrtf(d2) / d2, 2 * PI);
   return fmaxf(c + 0.05f, 0.f) * lum(L.L) * om;
 }
+// where multiple importance sampling (--strategy mis, below) is used: at glossy vertices (metal, plastic), as a diffuse
+// one gains nothing from it (measured).  At a path's last vertex the scattered ray is not traced on, so MIS there costs
+// a ray (misProbe): only where the lobe is narrow (rough below 0.3), and only if the Scene has a light a ray can hit.
+// The path loop decides once per vertex and tells both sides (sampleLights and the scattered ray), so their weights sum to 1
+__device__ __forceinline__ bool misAt(const Surf& s, bool last) {
+  if (P.strategy != STRAT_MIS || (s.type != M_METAL && s.type != M_PLASTIC)) return false;
+  return !last || (s.rough < 0.3f && (P.nQuad || P.nFace || P.env.W));
+}
 // a point on the quad (uniform by area) or a direction from the map; pdf per unit solid angle.  The map is sampled
 // by two strategies, one chosen at random: half the time by its luminance, half the time by the surface's BSDF (so
 // a glossy surface looks sharp in the sky, as a diffuse one finds the sun); sampleLights then weighs them by the
 // balance heuristic, 1 / (pdf of one + pdf of the other).  This is all inside the light's own sampling: a ray that
-// scattered on and misses still does not count the map (see the countEmit rule).  pdfd is the map's pdf only
-__device__ __noinline__ bool sampleLightX(const Light& L, const Surf& s, V3 wo, V3 p, Rnd& R, V3& wi, float& pdfd, float& tmax, V3& Le) {
+// scattered on and misses still does not count the map (see the countEmit rule).  pdfd is the map's pdf only.
+// Where MIS is on (mis: misAt) the map is sampled by luminance alone: the path's own scattered ray is the BSDF strategy
+__device__ __noinline__ bool sampleLightX(const Light& L, const Surf& s, V3 wo, V3 p, Rnd& R, V3& wi, float& pdfd, float& tmax, V3& Le, bool mis) {
   if (L.type == L_ENV) {
     tmax = INF;
-    if (P.env.uniform || R.f() < 0.5f) return envSample(R, wi, pdfd, Le);
+    if (P.env.uniform || mis || R.f() < 0.5f) return envSample(R, wi, pdfd, Le);
     bool delta, trans;
     if (maxc(bsdfSample(s, wo, R, wi, delta, trans)) <= 0) return false;
     Le = envRadiance(wi); pdfd = envPdf(wi);
@@ -658,9 +667,6 @@ __device__ float lightTarget(const Light& L, V3 p, V3 n, bool twoSided) {
 // pdf of sampleLights' candidates) times the pdf of the point on the light.  Weights that sum to 1 keep the result
 // unbiased whatever pdf both share; this one is exact for a Scene with one light.  A path to the light through a
 // see-through surface (shadow rays pass it, a scattered ray does not, or not with that weight) is light sampling's alone.
-// MIS is used at glossy vertices only (metal, plastic): a diffuse one gains nothing from it (measured) and would pay
-// for the extra ray.  Both sides ask this of the same vertex, so their weights still sum to 1
-__device__ __forceinline__ bool misAt(const Surf& s) { return P.strategy == STRAT_MIS && (s.type == M_METAL || s.type == M_PLASTIC); }
 __device__ __forceinline__ float misWeight(float a, float b) { if (!(a > 0)) return 0.f; float r = b / a; return 1.0f / (1.0f + r * r); }
 // the near-light grid's cell of point x
 __device__ __forceinline__ int lightCell(V3 x) {
@@ -676,15 +682,28 @@ __device__ __forceinline__ float pickPdf(int cell, int nc, int li) {
   return nc > 0 ? 0.5f * powerPdf(li) + 0.5f * pg : powerPdf(li);
 }
 __device__ __forceinline__ float pickPdfAt(V3 x, int li) { const int c = lightCell(x); return pickPdf(c, G.cnt[c], li); }
+// the pdf (per unit solid angle) with which sampleLights picks a direction to sphere light L from x: uniform in its cone
+__device__ __forceinline__ float spherePdf(const Light& L, V3 x) {
+  const V3 dv = L.p - x; const float d2 = dot(dv, dv);
+  if (d2 <= L.r * L.r) return 0.f;
+  const float s2 = L.r * L.r / d2, omc = s2 / (1 + sqrtf(fmaxf(0.f, 1 - s2)));
+  return 1.0f / (2 * PI * omc);
+}
+// the radiance a ray along d sees on the face of sphere light li: its L, faded outside a spot's cone as in sampleLights
+__device__ __forceinline__ V3 faceLe(int li, V3 d) {
+  const Light& L = P.lights[li];
+  return L.cosOuter > -1.5f ? L.L * smooth(L.cosOuter, L.cosInner, -dot(d, L.sdir)) : L.L;
+}
 // the pdf (per unit solid angle) with which sampleLightX picks the point at distance t along direction d on quad L
 __device__ __forceinline__ float quadPdf(const Light& L, V3 d, float t) {
   const V3 N = cross(L.sdir, L.e2); const float A = len(N), cl = fabsf(dot(N, d)) / A;
   return cl < 1e-6f ? 0.f : t * t / (cl * A);
 }
 
-// next event estimation with RIS; returns radiance contribution (already multiplied by BSDF)
+// next event estimation with RIS; returns radiance contribution (already multiplied by BSDF).  mis: weigh it against
+// the scattered ray (misAt)
 template <class SC>
-__device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
+__device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R, bool mis) {
   bool two = (s.type == M_TRANSLUCENT);
   V3 p = s.p + s.ng * 2e-4f;
   const int cell = lightCell(s.p), nc = G.cnt[cell];
@@ -718,7 +737,7 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
     pdfd = 1.0f / (2 * PI * (1 - cmax));
     tmax = INF;
   } else if (L.type >= L_QUAD) {
-    if (!sampleLightX(L, s, wo, p, R, wi, pdfd, tmax, Le)) return v3(0);
+    if (!sampleLightX(L, s, wo, p, R, wi, pdfd, tmax, Le, mis)) return v3(0);
   } else {
     V3 dv = L.p - p; float d2 = dot(dv, dv), d = sqrtf(d2);
     if (d <= L.r) return v3(0);
@@ -740,28 +759,46 @@ __device__ V3 sampleLights(const Surf& s, V3 wo, float time, Rnd& R) {
   float pdfb;
   V3 f = bsdfEval(s, wo, wi, pdfb);
   if (maxc(f) <= 0) return v3(0);
-  if (L.type == L_ENV && !P.env.uniform) pdfd = 0.5f * (pdfd + pdfb);   // the two strategies of sampleLightX, balance heuristic
+  if (L.type == L_ENV && !P.env.uniform && !mis) pdfd = 0.5f * (pdfd + pdfb);   // the two strategies of sampleLightX, balance heuristic
   bool seeThru;
   V3 Tr = shadow<SC>(Ray{p + wi * 1e-4f, wi}, time, tmax, skip, seeThru);
   if (maxc(Tr) <= 0) return v3(0);
-  float wl = 1;   // MIS: the scattered ray could have hit this quad too (not through a see-through surface)
-  if (L.type == L_QUAD && !seeThru && misAt(s)) wl = misWeight(pickPdf(cell, nc, pick) * pdfd, pdfb);
+  float wl = 1;   // MIS: the scattered ray could have reached this light too (not through a see-through surface; a sphere light only by its face)
+  if (!seeThru && mis && (L.type == L_QUAD || L.type == L_ENV || (L.type == L_SPHERE && L.pad0 >= 0)))
+    wl = misWeight(pickPdf(cell, nc, pick) * pdfd, pdfb);
   return f * Le * Tr * (W * wl / pdfd);
 }
-// MIS at a path's last diffuse or glossy vertex, where the path is not traced on: the scattered ray's share of the
-// quad lights, found with quadHit and one shadow ray (only when the ray heads for a quad).  Already times f/pdf
+// MIS at a path's last vertex, where the path is not traced on: the scattered ray's share of what light sampling
+// also reaches.  The ray goes on as the path would (through M_ADDITIVE) to the first quad, sphere light's face or
+// miss (the map); anything else, a thin pane too, ends it with nothing (light sampling has those paths alone).
+// Without faces a shadow ray (any hit) does the same job more cheaply than tracing the closest hit.
+// Already times f/pdf
 template <class SC>
-__device__ V3 quadProbe(const Surf& s, V3 wo, float time, Rnd& R) {
+__device__ V3 misProbe(const Surf& s, V3 wo, float time, Rnd& R) {
   V3 wi; bool delta, trans; float pb;
   const V3 w = bsdfSample(s, wo, R, wi, delta, trans, pb);
   if (delta || !(pb > 0) || maxc(w) <= 0) return v3(0);
-  const Ray q{s.p + (dot(wi, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f, wi};
-  float tq = INF; const int ql = quadHit(q, tq);
-  if (ql < 0) return v3(0);
-  bool seeThru; const V3 Tr = shadow<SC>(q, time, tq, -1, seeThru);
-  if (seeThru || maxc(Tr) <= 0) return v3(0);
-  const Light& L = P.lights[ql];
-  return w * L.L * misWeight(pb, pickPdfAt(s.p, ql) * quadPdf(L, wi, tq));
+  const V3 o = s.p + (dot(wi, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f;
+  Ray q{o, wi};
+  if (P.nFace == 0) {   // nothing to find in the geometry: a quad or the map, if a shadow ray (which passes M_ADDITIVE too) gets there
+    float tq = INF; const int ql = P.nQuad ? quadHit(q, tq) : -1;
+    if (ql < 0 && !P.env.W) return v3(0);
+    bool seeThru; const V3 Tr = shadow<SC>(q, time, tq, -1, seeThru);
+    if (seeThru || maxc(Tr) <= 0) return v3(0);
+    if (ql >= 0) return w * P.lights[ql].L * misWeight(pb, pickPdfAt(s.p, ql) * quadPdf(P.lights[ql], wi, tq));
+    return w * envRadiance(wi) * misWeight(pb, pickPdfAt(s.p, P.env.light) * envPdf(wi));
+  }
+  for (int k = 0; k < 4; k++) {
+    Hit h; const bool any = trace<SC>(q, time, h);
+    float tq = any ? h.t : INF; const int ql = P.nQuad ? quadHit(q, tq) : -1;
+    if (ql >= 0) return w * P.lights[ql].L * misWeight(pb, pickPdfAt(s.p, ql) * quadPdf(P.lights[ql], wi, len(q.o + wi * tq - o)));
+    if (!any) return P.env.W ? w * envRadiance(wi) * misWeight(pb, pickPdfAt(s.p, P.env.light) * envPdf(wi)) : v3(0);
+    Surf e; getSurf<SC>(h, q, time, e);
+    if (e.type == M_ADDITIVE) { q.o = e.p + wi * 1e-4f; continue; }
+    if (e.type == M_EMIT && e.light >= 0 && e.nee) return w * faceLe(e.light, wi) * misWeight(pb, pickPdfAt(s.p, e.light) * spherePdf(P.lights[e.light], o));
+    return v3(0);
+  }
+  return v3(0);
 }
 
 // ------------------------------------------------------------------ camera
@@ -822,6 +859,8 @@ __global__ void renderKernel() {
           V3 env = envRadiance(r.d);
           if (diffuseSeen) LA += T * env; else LB += T * env;
         }
+        // except by MIS: then the map's share (what light sampling estimates, whatever a hook shows)
+        if (misOn && P.env.W && !countEmit) LA += T * envRadiance(r.d) * misWeight(misPdf, pickPdfAt(misP, P.env.light) * envPdf(r.d));
         break;
       }
       Surf s; getSurf<SC>(h, r, time, s);
@@ -832,10 +871,9 @@ __global__ void renderKernel() {
         r.o = s.p + r.d * 1e-4f; continue;
       }
       if (s.type == M_EMIT) {
-        V3 Le = s.light >= 0 ? P.lights[s.light].L : s.em;   // a light's face shows its radiance, as light sampling delivers it:
-        if (s.light >= 0 && P.lights[s.light].cosOuter > -1.5f)   // a spot's fades outside its cone, as in sampleLights
-          Le = Le * smooth(P.lights[s.light].cosOuter, P.lights[s.light].cosInner, -dot(r.d, P.lights[s.light].sdir));
+        const V3 Le = s.light >= 0 ? faceLe(s.light, r.d) : s.em;   // a light's face shows what light sampling delivers
         if (countEmit || !s.nee) { if (diffuseSeen) LA += T * Le; else LB += T * Le; }
+        else if (misOn && s.light >= 0) LA += T * Le * misWeight(misPdf, pickPdfAt(misP, s.light) * spherePdf(P.lights[s.light], misO));
         if (!diffuseSeen && bounce == 0) { alb = v3(1); nrm = s.n; }
         break;
       }
@@ -843,6 +881,7 @@ __global__ void renderKernel() {
       // emission of materials that are not lights (a glowing diffuse surface, a Pattern's s.em)
       if (maxc(s.em) > 0) { if (diffuseSeen) LA += T * s.em; else LB += T * s.em; }
       bool isDelta = (s.type == M_GLASS || s.type == M_THIN || (s.type == M_METAL && s.rough < 0.07f));
+      bool mis = false;   // MIS at this vertex (misAt): both its light sample and its scattered ray are weighed
       if (!isDelta) {
         if (!diffuseSeen) {
           diffuseSeen = true;
@@ -855,13 +894,15 @@ __global__ void renderKernel() {
           if (diffDepth >= P.maxDepth) break;
           diffDepth++;
         } else {
-          V3 Ld = sampleLights<SC>(s, wo, time, R);
+          const bool last = diffDepth + 1 >= P.maxDepth;
+          mis = misAt(s, last);
+          V3 Ld = sampleLights<SC>(s, wo, time, R, mis);
           V3 c = T * Ld;
           if (diffDepth > 0) { float m = maxc(c); if (m > 6.0f) c = c * (6.0f / m); }
           LA += c;
           diffDepth++;
           if (diffDepth >= P.maxDepth) {
-            if (P.nQuad && misAt(s)) LA += T * quadProbe<SC>(s, wo, time, R);
+            if (mis) LA += T * misProbe<SC>(s, wo, time, R);
             break;
           }
         }
@@ -879,7 +920,7 @@ __global__ void renderKernel() {
       r = Ray{s.p + off, wi};
       // MIS on the next hit: only straight after a diffuse or glossy vertex (a delta bounce counts emission fully, or,
       // through a thin pane, not at all: light sampling reached the light through it)
-      misOn = !delta && pdfB > 0 && misAt(s); misPdf = pdfB; misP = s.p; misO = r.o;
+      misOn = !delta && pdfB > 0 && mis; misPdf = pdfB; misP = s.p; misO = r.o;
     }
     {   // a NaN sample is zeroed (it would spread through the denoiser and bloom) and counted: one atomic per such sample
       bool badA = !(LA.x == LA.x) || !(LA.y == LA.y) || !(LA.z == LA.z), badB = !(LB.x == LB.x) || !(LB.y == LB.y) || !(LB.z == LB.z);

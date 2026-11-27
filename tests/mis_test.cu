@@ -5,6 +5,7 @@
 //                                    --srad with its visible face; or an Environment map (this program writes it) of a
 //                                    dim sky and a sun disc of angular radius --sunr degrees, in the mirror direction
 //          --mat metal|plastic|diffuse  the floor; --rough R  its roughness (0.07 and up: below, metal is a mirror)
+//          --facemiss                   place the sphere light's face 5% bigger than the light (Ember warns)
 //          --spot O,I                   make the sphere light a spot of outer and inner half angles O and I degrees, aimed
 //                                       at (0, 0, -0.2): the reflection point is 13 degrees off its axis, in the fade
 // Render with --strategy mis|light|bsdf --despeckle off --denoiser none --depth 1 --hdr X.pfm (see mis_measure.py).
@@ -17,13 +18,14 @@ inline V3 mirrorDir() { return norm(v3(0, 1, -2)); }         // the floor point 
 
 struct MisTest {
   static constexpr float fps = 24, duration = 1;
-  std::string light = "quad", mat = "metal"; float rough = 0.2f, qsize = 1.0f, srad = 0.15f, sunr = 2.0f, spotO = -1, spotI = -1;
+  std::string light = "quad", mat = "metal"; float rough = 0.2f, qsize = 1.0f, srad = 0.15f, sunr = 2.0f, spotO = -1, spotI = -1; bool facemiss = false;
   void options(ember::Cli& cli) {
     cli.opt("--light", "quad|sphere|env", "the one light", [this](const char* v) { light = v; });
     cli.opt("--mat", "metal|plastic|diffuse", "the floor", [this](const char* v) { mat = v; });
     cli.opt("--rough", "R", "the floor's roughness (0.2)", [this](const char* v) { rough = (float)atof(v); });
     cli.opt("--qsize", "S", "the quad light's side in metres (1)", [this](const char* v) { qsize = (float)atof(v); });
     cli.opt("--srad", "R", "the sphere light's radius in metres (0.15)", [this](const char* v) { srad = (float)atof(v); });
+    cli.opt("--facemiss", "", "a face 5% bigger than its light", [this](const char*) { facemiss = true; });
     cli.opt("--spot", "O,I", "the sphere light as a spot of half angles O, I degrees", [this](const char* v) { sscanf(v, "%f,%f", &spotO, &spotI); });
     cli.opt("--sunr", "D", "the sun disc's angular radius in degrees (2)", [this](const char* v) { sunr = (float)atof(v); });
   }
@@ -49,7 +51,7 @@ struct MisTest {
     int L = m.light({"lamp"});
     if (light == "sphere") {
       int face = m.add("lamp", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(0), 0, 1.5f, MF_NEE);
-      m.sph.push_back(SphH{mistest::LP, srad, face, L});
+      m.sph.push_back(SphH{mistest::LP, srad * (facemiss ? 1.05f : 1.0f), face, L});
     }
   }
   void instances(float, std::vector<PlacedInst>&) {}
