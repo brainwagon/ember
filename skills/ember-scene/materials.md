@@ -52,7 +52,7 @@ position, so it sticks to a moving part.  `p0` and the colours:
 | `P_BRICK` | running bond, 65 x 210 mm bricks, grey mortar | a tints the bricks; roughness 0.8; wall along x or z |
 | `P_BARK` | vertical streaks of noise | a |
 | `P_WOOD` | bands of fbm grain, fine along y | a..b |
-| `P_CHECK` | checker on the dominant face | p0 square size; a, b |
+| `P_CHECK` | checker on the dominant face | p0 square size; a, b; a large plane of small squares aliases near the horizon: use a finite table or bigger squares |
 | `P_IMAGE` | texture, bilinear, sRGB | p0 = `m.texture(file)`, p4 brightness scale (0 means 1); `m.image(...)` sets both |
 
 `P_NONE` is plain. A Scene's own Patterns take ids from `P_SCENE` (32)

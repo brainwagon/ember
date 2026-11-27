@@ -24,7 +24,12 @@ wrong, read `ember-diagnose`.
    - `cornell.cu`: a closed room lit by a quad light; sets
      `cli.args.maxDepth` for more bounces.
    - `materials.cu`: one sphere per BSDF; an HDRI Environment map.
-   - `skills/ember-scene/tour.cu`: every part of the interface once
+   - `teapot.cu`: a product shot and a turntable: a procedural HDRI
+     sky written by the Scene, spout and handle as `tube` along a
+     smooth `curve()`, a lid and knob from `revolve`, a camera that
+     orbits once in `duration`.  Written from these skills alone.
+   - `/home/markv/ember/skills/ember-scene/tour.cu` (beside this
+     skill, not in `examples/`): every part of the interface once
      (all shapes, materials and Patterns; every light type; motion
      blur; Scene parameters; all four device hooks; a Scene option).
      It builds and renders; lift pieces from it.
@@ -32,6 +37,9 @@ wrong, read `ember-diagnose`.
    12 s).  It prints the OIDN line, nvcc remarks and `ptxas`
    register lines, and any error.  Run it from a directory where
    `out/` may be written: the Examples create `out/` for their files.
+   Every path a Scene uses (`m.envMap`, `m.texture`, `saveOBJ`) is
+   relative to the working directory, so run the binary from the
+   same place each time.
 3. `./myscene --still 0 --size 640x360 --spp 16 --denoiser oidn
    --out a.png`, then look at it (see `ember-render`).
 
@@ -78,6 +86,9 @@ int main(int c, char** v) { return ember::run<MyScene>(c, v); }
   vertical degrees, aperture the lens radius in metres (0 = pinhole),
   focus a distance in metres.  Up is +y: a view exactly along y
   renders a flat frame (measured); offset the target by a millimetre.
+  A turntable: `float a = a0 + 2 * PI * t / duration;` and
+  `pos = tgt + v3(R * sinf(a), h, R * cosf(a))`; with `duration` one
+  full turn the video loops, and `--still 0` is the angle `a0`.
 - `frame(t, f)` runs once per frame: set `f.lights[i]` (one per
   `m.light`, all zero = off), change materials through the copy
   `f.mats[f.model.M("name")]`, call `f.params(S)` for Scene

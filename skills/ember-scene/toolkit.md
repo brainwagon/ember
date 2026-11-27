@@ -61,7 +61,11 @@ extrude(m, X, xy, d, mat, frontScale=1, frontZ=0);
 A lathe profile runs along the outside from bottom to top; for a
 hollow vessel carry on over the rim and down the inside
 (`examples/mesh.cu`'s vase).  A profile that starts and ends on the
-axis (`r = 0`) closes the solid.
+axis (`r = 0`) closes the solid; that is how a lid and its knob are
+made (`examples/teapot.cu`).  For a spout or handle, sample a smooth
+curve through a few control points (`curve()` in `teapot.cu`, a
+Catmull-Rom spline) and pass it to `tube`; push its ends a little
+into the body so no gap shows.
 
 ## Any surface
 

@@ -16,6 +16,10 @@ copied from.
   under an HDRI sky the Scene writes itself as an `.exr`
   (`m.envMap`, `ember::writeEXR`); `--lights env` shows the sky's
   lighting alone.
+- `teapot.cu`: a glazed teapot on a checkered table under a sunny
+  HDRI sky, and a 2 s turntable: spout and handle as tubes along a
+  smooth curve, lid and knob from the lathe, a camera that orbits
+  once.  Written by an agent from the skills alone, as their test.
 
 ## Build and render
 

@@ -49,7 +49,9 @@ predicted).  After exposure 1 and the ACES curve, 1.0 is 80% grey and
 about 3 is white; `exposure(t)` or `--exposure X` scale it.  Pick `L`
 so what you see is about 0.2 to 1.  The sun: radiance 1500 at half
 angle 1.5 degrees is about 3 W/m2, a white surface at radiance 1
-(`materials.cu`); the real sun's half angle is 0.0047.  The Cornell
+(`materials.cu`); the real sun's half angle is 0.0047.  Under such a
+sun a 0.75 albedo floor nearly clips: use albedo 0.5 to 0.6 for
+light things and `--exposure 0.9` (`teapot.cu`).  The Cornell
 quad light is 18.4 15.6 8 with exposure 1.7.
 
 Lights are picked in proportion to power (luminance x area x
@@ -81,7 +83,12 @@ Scene puts it there with `f.on("emit")` (do it).
 What a ray sees that leaves the geometry.  Either:
 
 - an Environment map: `m.envMap("sky.exr", scale, rotY)`, an
-  equirectangular `.exr` or `.hdr` of linear radiance.  Orientation,
+  equirectangular `.exr` or `.hdr` of linear radiance.  **No HDRI
+  ships with Ember and there is none on this machine: do not search
+  the disk** (a `find /` hangs).  Write one: `writeSky()` in
+  `examples/materials.cu` or `examples/teapot.cu` fills an
+  equirectangular image procedurally and saves it with
+  `ember::writeEXR`; copy it.  Orientation,
   y up: the middle of the image looks along -z, u grows towards +x,
   the top row is straight up; `rotY` (radians) turns the sky
   anticlockwise seen from above.  It is also a light, sampled by
