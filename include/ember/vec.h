@@ -1,6 +1,9 @@
 // vec.h - small vector math shared by host and device
 #pragma once
 #include <cmath>
+#ifndef __CUDACC__
+#include "cpu.h"
+#endif
 #ifdef __CUDACC__
 #define HD __host__ __device__ __forceinline__
 #else

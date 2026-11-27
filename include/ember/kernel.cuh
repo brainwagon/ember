@@ -27,9 +27,15 @@
 #define INF 1e30f
 
 struct LightGrid { V3 lo; float cell; int nx, ny, nz, K; const int* idx; const int* cnt; const unsigned* mask; int maskWords; };
+#ifdef __CUDACC__
 __constant__ Params P;
 __constant__ LightGrid G;
 __device__ unsigned int emberNaNSamples;   // samples whose NaN radiance was zeroed this frame (read by run.h after the passes)
+#else
+inline Params P;
+inline LightGrid G;
+inline unsigned int emberNaNSamples = 0;
+#endif
 
 // ------------------------------------------------------------------ random numbers / noise
 struct Rnd { unsigned s; __device__ float f() { s = s * 747796405u + 2891336453u; unsigned w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; w = (w >> 22u) ^ w; return float(w >> 8) * (1.0f / 16777216.0f); } };
@@ -813,9 +819,7 @@ __device__ void hexSample(float u1, float u2, float u3, float& x, float& y) {
 
 // ------------------------------------------------------------------ main kernel
 template <class SC>
-__global__ void renderKernel() {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= P.W || y >= P.H) return;
+HD void renderPixel(int x, int y) {
   int pix = y * P.W + x;
   Rnd R; R.s = pcg(pcg(pix * 9781u + 1u) ^ (P.frameSeed * 26699u) ^ (P.sampleBase * 7919u));
   V3 sumA = v3(0), sumB = v3(0), sumAlb = v3(0), sumN = v3(0); float sumD = 0, sumL2 = 0;
@@ -937,3 +941,19 @@ __global__ void renderKernel() {
   P.accAlb[pix] = make_float4(c.x + sumAlb.x, c.y + sumAlb.y, c.z + sumAlb.z, c.w + sumD);
   P.accNrm[pix] = make_float4(d.x + sumN.x, d.y + sumN.y, d.z + sumN.z, d.w);
 }
+
+#ifdef __CUDACC__
+template <class SC>
+__global__ void renderKernel() {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= P.W || y >= P.H) return;
+  renderPixel<SC>(x, y);
+}
+#else
+template <class SC>
+inline void launchRenderKernel(int W, int H) {
+  ember::parallelFor2D(W, H, [](int x, int y) {
+    renderPixel<SC>(x, y);
+  });
+}
+#endif

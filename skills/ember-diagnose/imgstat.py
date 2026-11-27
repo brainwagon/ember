@@ -11,11 +11,63 @@
 
 Needs numpy; .exr needs OpenCV (cv2) built with OpenEXR, which this script switches on.
 """
-import os, sys
+import os, sys, struct, zlib
 os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
 import numpy as np
 
 LUMA = np.array([0.2126, 0.7152, 0.0722])
+
+
+def read_exr(path):
+    """Fallback reader for ZIP-compressed half-float scanline EXR written by Ember."""
+    with open(path, "rb") as f:
+        magic, ver = struct.unpack("<II", f.read(8))
+        if magic != 0x01312f76:
+            return None
+        attrs = {}
+        while True:
+            name = b""
+            while True:
+                c = f.read(1)
+                if not c or c == b"\0": break
+                name += c
+            if not name: break
+            type_ = b""
+            while True:
+                c = f.read(1)
+                if not c or c == b"\0": break
+                type_ += c
+            size, = struct.unpack("<I", f.read(4))
+            val = f.read(size)
+            attrs[name.decode()] = (type_.decode(), val)
+        dw = attrs["dataWindow"][1]
+        x_min, y_min, x_max, y_max = struct.unpack("<iiii", dw)
+        width, height = x_max - x_min + 1, y_max - y_min + 1
+        num_blocks = (height + 15) // 16
+        offsets = struct.unpack(f"<{num_blocks}Q", f.read(num_blocks * 8))
+        img = np.zeros((height, width, 3), dtype=np.float32)
+        for bi, off in enumerate(offsets):
+            f.seek(off)
+            y_coord, data_size = struct.unpack("<ii", f.read(8))
+            buf = bytearray(zlib.decompress(f.read(data_size)))
+            for i in range(1, len(buf)):
+                buf[i] = (buf[i] + buf[i - 1] - 128) & 0xff
+            half_len = (len(buf) + 1) // 2
+            raw = bytearray(len(buf))
+            raw[0::2] = buf[:half_len]
+            raw[1::2] = buf[half_len:]
+            lines_in_block = min(16, height - bi * 16)
+            line_stride = width * 2 * 3
+            for v in range(lines_in_block):
+                line_raw = raw[v * line_stride : (v + 1) * line_stride]
+                b = np.frombuffer(line_raw[0 : width * 2], dtype=np.float16).astype(np.float32)
+                g = np.frombuffer(line_raw[width * 2 : width * 4], dtype=np.float16).astype(np.float32)
+                r = np.frombuffer(line_raw[width * 4 : width * 6], dtype=np.float16).astype(np.float32)
+                y = bi * 16 + v
+                img[y, :, 0] = b
+                img[y, :, 1] = g
+                img[y, :, 2] = r
+        return img
 
 
 def read(path):
@@ -27,11 +79,17 @@ def read(path):
             scale = float(f.readline())
             d = np.frombuffer(f.read(), dtype="<f4" if scale < 0 else ">f4")
         return d.reshape(h, w, 3)[::-1].astype(np.float64)   # a PFM is stored bottom-up
-    import cv2
-    im = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    im = None
+    try:
+        import cv2
+        im = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    except Exception:
+        pass
+    if im is None and path.lower().endswith(".exr"):
+        im = read_exr(path)
     if im is None:
         sys.exit(f"cannot read {path}")
-    return im[..., ::-1].astype(np.float64)   # OpenCV gives BGR
+    return im[..., ::-1].astype(np.float64)   # BGR -> RGB
 
 
 def stats(path, top):

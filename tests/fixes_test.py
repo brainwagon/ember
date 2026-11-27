@@ -74,8 +74,16 @@ check(np.isfinite(img).all() and img.max() == 0, "the NaN samples were zeroed: t
 # video memory, a frame takes either the same 0.7 s or about 47 s (10000x5625), by what looks like chance (about 40% of runs).  A ballast
 # allocation that leaves a small frame less free memory than it needs gives the same 60 times slowdown.  So the cause is video memory
 # oversubscribed (Windows pages the buffers to system memory), not a bug in a buffer size or the launch grid; run.h warns.
+has_smi = False
 if "--no-huge" not in sys.argv:
-    free = int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.split()[0]) * 1048576
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            free = int(r.stdout.split()[0]) * 1048576
+            has_smi = True
+    except Exception:
+        pass
+if has_smi:
     print(f"\nHuge frames: the buffers take 152 bytes a pixel; {free/1e9:.2f} GB of video memory is free, so about {free/152/1e6:.0f} megapixels")
     def size(share): n = free * share / 152; h = int(math.sqrt(n * 9 / 16)) // 2 * 2; return h * 16 // 9 // 2 * 2, h
     (w0, h0), (w1, h1) = size(0.8), size(1.15)
@@ -95,6 +103,8 @@ if "--no-huge" not in sys.argv:
         ratio = (ts[-1] / (w1 * h1)) / (t0 / (w0 * h0))
         check(ratio > 3, f"a frame that does not fit costs up to {ratio:.0f} times more per pixel in {len(ts)} tries (the cliff: video memory is oversubscribed)")
     os.path.exists("out/huge.ppm") and os.remove("out/huge.ppm")
+else:
+    print("\nHuge frames: skipped (nvidia-smi not found or --no-huge specified)")
 
 print("\nfixes_test: " + ("all passed" if not fails else f"{fails} FAILED"))
 sys.exit(1 if fails else 0)

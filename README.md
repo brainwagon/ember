@@ -1,6 +1,6 @@
 # Ember
 
-A path tracer for NVIDIA GPUs (CUDA, no OptiX), written as a header
+A path tracer for NVIDIA GPUs (CUDA, no OptiX) and multi-core CPUs, written as a header
 library.  A Scene is C++: geometry from the Modelling toolkit,
 materials, named lights, a camera and motion over time.  Each Scene
 builds into its own program, which renders stills and frame ranges
@@ -28,7 +28,7 @@ a toy train round a lit tree); see `docs/adr/0001`.
 
 ## Build and run
 
-    bin/ember-build myscene.cu -o myscene     # --arch sm_89 by default
+    bin/ember-build myscene.cu -o myscene     # CUDA (--arch sm_89) or CPU (auto-detected or --cpu)
     ./myscene --help
     ./myscene --still 0 --spp 64 --out still.ppm
 

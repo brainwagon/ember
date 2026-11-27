@@ -12,9 +12,7 @@ struct PostP {
   V3 grade;   // per-channel multiplier after exposure and vignette (a colour cast)
 };
 
-__global__ void kResolve(PostP Q) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= Q.W || y >= Q.H) return;
+HD void resolvePixel(PostP Q, int x, int y) {
   int i = y * Q.W + x;
   float4 a = Q.accA[i], b = Q.accB[i], c = Q.accAlb[i], d = Q.accNrm[i];
   float n = fmaxf(a.w, 1.0f);
@@ -25,10 +23,9 @@ __global__ void kResolve(PostP Q) {
   Q.guide[i] = make_float4(d.x / n, d.y / n, d.z / n, c.w / n);
   Q.alb[i] = make_float4(c.x / n, c.y / n, c.z / n, 0);
 }
+
 // firefly clamp: a pixel may not exceed the 2nd-brightest of its 8 neighbours by more than a factor
-__global__ void kDespeckle(PostP Q, const float4* in, float4* outc, float factor, float floorv) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= Q.W || y >= Q.H) return;
+HD void despecklePixel(PostP Q, const float4* in, float4* outc, float factor, float floorv, int x, int y) {
   int i = y * Q.W + x;
   float4 c = in[i];
   float l = lum(v3(c.x, c.y, c.z));
@@ -43,9 +40,8 @@ __global__ void kDespeckle(PostP Q, const float4* in, float4* outc, float factor
   if (l > lim) { float k = lim / l; c.x *= k; c.y *= k; c.z *= k; }
   outc[i] = c;
 }
-__global__ void kAtrous(PostP Q, const float4* in, float4* outc, int step) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= Q.W || y >= Q.H) return;
+
+HD void atrousPixel(PostP Q, const float4* in, float4* outc, int step, int x, int y) {
   int i = y * Q.W + x;
   const float h[3] = {3.0f / 8, 1.0f / 4, 1.0f / 16};
   float4 cp = in[i], gp = Q.guide[i], ap = Q.alb[i];
@@ -73,18 +69,16 @@ __global__ void kAtrous(PostP Q, const float4* in, float4* outc, int step) {
   V3 r = sum / wsum;
   outc[i] = make_float4(r.x, r.y, r.z, vsum / (wsum * wsum));
 }
+
 // OIDN wants the full (albedo-modulated) diffuse radiance, with albedo and normal as guides
-__global__ void kRemod(PostP Q, const float4* in, float4* outc) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= Q.W || y >= Q.H) return;
+HD void remodPixel(PostP Q, const float4* in, float4* outc, int x, int y) {
   int i = y * Q.W + x;
   float4 c = in[i], a = Q.alb[i];
   outc[i] = make_float4(c.x * a.x, c.y * a.y, c.z * a.z, 0);
 }
+
 // filt holds demodulated radiance (remod = 0, a-trous / none) or full radiance (remod = 1, OIDN)
-__global__ void kCombine(PostP Q, const float4* filt, int remod) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= Q.W || y >= Q.H) return;
+HD void combinePixel(PostP Q, const float4* filt, int remod, int x, int y) {
   int i = y * Q.W + x;
   float4 f = filt[i], a = Q.alb[i], b = Q.accB[i];
   float n = fmaxf(Q.accA[i].w, 1.0f);
@@ -92,18 +86,16 @@ __global__ void kCombine(PostP Q, const float4* filt, int remod) {
   V3 c = d + v3(b.x, b.y, b.z) / n;
   Q.hdr[i] = make_float4(c.x, c.y, c.z, 0);
 }
-__global__ void kDown(PostP Q) {  // 4x4 box downsample
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  int w = Q.W / 4, h = Q.H / 4;
-  if (x >= w || y >= h) return;
+
+HD void downPixel(PostP Q, int x, int y) {  // 4x4 box downsample
+  int w = Q.W / 4;
   V3 s = v3(0);
   for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) { float4 c = Q.hdr[(y * 4 + j) * Q.W + x * 4 + i]; s += v3(fminf(c.x, 200.f), fminf(c.y, 200.f), fminf(c.z, 200.f)); }
   s = s / 16.0f;
   Q.small[y * w + x] = make_float4(s.x, s.y, s.z, 0);
 }
-__global__ void kBlur(int w, int h, const float4* in, float4* out, float sigma, int horiz) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= w || y >= h) return;
+
+HD void blurPixel(int w, int h, const float4* in, float4* out, float sigma, int horiz, int x, int y) {
   int r = (int)ceilf(sigma * 3);
   V3 s = v3(0); float ws = 0;
   for (int k = -r; k <= r; k++) {
@@ -115,18 +107,18 @@ __global__ void kBlur(int w, int h, const float4* in, float4* out, float sigma, 
   s = s / ws;
   out[y * w + x] = make_float4(s.x, s.y, s.z, 0);
 }
-__device__ V3 sampleSmall(const float4* b, int w, int h, float fx, float fy) {  // bilinear
+
+HD V3 sampleSmall(const float4* b, int w, int h, float fx, float fy) {  // bilinear
   fx = fminf(fmaxf(fx - 0.5f, 0.f), w - 1.001f); fy = fminf(fmaxf(fy - 0.5f, 0.f), h - 1.001f);
   int x0 = (int)fx, y0 = (int)fy; float ax = fx - x0, ay = fy - y0;
   float4 a = b[y0 * w + x0], c = b[y0 * w + x0 + 1], d = b[(y0 + 1) * w + x0], e = b[(y0 + 1) * w + x0 + 1];
   V3 A = v3(a.x, a.y, a.z), C = v3(c.x, c.y, c.z), D = v3(d.x, d.y, d.z), E = v3(e.x, e.y, e.z);
   return lerp(lerp(A, C, ax), lerp(D, E, ax), ay);
 }
-__device__ __forceinline__ float aces(float x) { const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f; return fminf(fmaxf((x * (a * x + b)) / (x * (c * x + d) + e), 0.f), 1.f); }
-__device__ __forceinline__ float srgb(float x) { return x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - 0.055f; }
-__global__ void kTone(PostP Q) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= Q.W || y >= Q.H) return;
+HD float aces(float x) { const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f; return fminf(fmaxf((x * (a * x + b)) / (x * (c * x + d) + e), 0.f), 1.f); }
+HD float srgb(float x) { return x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - 0.055f; }
+
+HD void tonePixel(PostP Q, int x, int y) {
   int i = y * Q.W + x;
   float4 h = Q.hdr[i];
   V3 c = v3(h.x, h.y, h.z);
@@ -156,10 +148,9 @@ __global__ void kTone(PostP Q) {
     Q.out[i * 3 + k] = (unsigned char)fminf(fmaxf(val * 255.0f + 0.5f, 0.f), 255.f);
   }
 }
+
 // --debug: one of the accumulation buffers as a picture, written over the finished render (see DebugView)
-__global__ void kDebug(PostP Q, int view) {
-  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
-  if (x >= Q.W || y >= Q.H) return;
+HD void debugPixel(PostP Q, int view, int x, int y) {
   int i = y * Q.W + x;
   float4 a = Q.accA[i], b = Q.accB[i], g = Q.guide[i], al = Q.alb[i];
   float n = fmaxf(a.w, 1.0f);
@@ -176,3 +167,80 @@ __global__ void kDebug(PostP Q, int view) {
     Q.out[i * 3 + k] = (unsigned char)fminf(fmaxf(v * 255.0f + 0.5f, 0.f), 255.f);
   }
 }
+
+#ifdef __CUDACC__
+__global__ void kResolve(PostP Q) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  resolvePixel(Q, x, y);
+}
+__global__ void kDespeckle(PostP Q, const float4* in, float4* outc, float factor, float floorv) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  despecklePixel(Q, in, outc, factor, floorv, x, y);
+}
+__global__ void kAtrous(PostP Q, const float4* in, float4* outc, int step) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  atrousPixel(Q, in, outc, step, x, y);
+}
+__global__ void kRemod(PostP Q, const float4* in, float4* outc) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  remodPixel(Q, in, outc, x, y);
+}
+__global__ void kCombine(PostP Q, const float4* filt, int remod) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  combinePixel(Q, filt, remod, x, y);
+}
+__global__ void kDown(PostP Q) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  int w = Q.W / 4, h = Q.H / 4;
+  if (x >= w || y >= h) return;
+  downPixel(Q, x, y);
+}
+__global__ void kBlur(int w, int h, const float4* in, float4* out, float sigma, int horiz) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= w || y >= h) return;
+  blurPixel(w, h, in, out, sigma, horiz, x, y);
+}
+__global__ void kTone(PostP Q) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  tonePixel(Q, x, y);
+}
+__global__ void kDebug(PostP Q, int view) {
+  int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= Q.W || y >= Q.H) return;
+  debugPixel(Q, view, x, y);
+}
+#else
+inline void launchResolve(PostP Q) {
+  ember::parallelFor2D(Q.W, Q.H, [=](int x, int y) { resolvePixel(Q, x, y); });
+}
+inline void launchDespeckle(PostP Q, const float4* in, float4* outc, float factor, float floorv) {
+  ember::parallelFor2D(Q.W, Q.H, [=](int x, int y) { despecklePixel(Q, in, outc, factor, floorv, x, y); });
+}
+inline void launchAtrous(PostP Q, const float4* in, float4* outc, int step) {
+  ember::parallelFor2D(Q.W, Q.H, [=](int x, int y) { atrousPixel(Q, in, outc, step, x, y); });
+}
+inline void launchRemod(PostP Q, const float4* in, float4* outc) {
+  ember::parallelFor2D(Q.W, Q.H, [=](int x, int y) { remodPixel(Q, in, outc, x, y); });
+}
+inline void launchCombine(PostP Q, const float4* filt, int remod) {
+  ember::parallelFor2D(Q.W, Q.H, [=](int x, int y) { combinePixel(Q, filt, remod, x, y); });
+}
+inline void launchDown(PostP Q) {
+  ember::parallelFor2D(Q.W / 4, Q.H / 4, [=](int x, int y) { downPixel(Q, x, y); });
+}
+inline void launchBlur(int w, int h, const float4* in, float4* out, float sigma, int horiz) {
+  ember::parallelFor2D(w, h, [=](int x, int y) { blurPixel(w, h, in, out, sigma, horiz, x, y); });
+}
+inline void launchTone(PostP Q) {
+  ember::parallelFor2D(Q.W, Q.H, [=](int x, int y) { tonePixel(Q, x, y); });
+}
+inline void launchDebug(PostP Q, int view) {
+  ember::parallelFor2D(Q.W, Q.H, [=](int x, int y) { debugPixel(Q, view, x, y); });
+}
+#endif
