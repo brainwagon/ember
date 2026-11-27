@@ -20,6 +20,13 @@ copied from.
   HDRI sky, and a 2 s turntable: spout and handle as tubes along a
   smooth curve, lid and knob from the lathe, a camera that orbits
   once.  Written by an agent from the skills alone, as their test.
+- `teapot_mis.cu`: the same teapot in a studio, polished silver on a
+  glossy black table under a softbox, a strip light (quad lights) and
+  a small lamp (a sphere light with its face): what multiple
+  importance sampling is for.  Render it with `--strategy light` and
+  with the default `--strategy mis` at 64 spp and `--denoiser none`
+  to see the highlights go from grain to clean; `--rough R` sets the
+  metal.
 
 ## Build and render
 
@@ -49,12 +56,14 @@ The I/O parts have their own test, `tests/io_test.cu`:
 
     bin/ember-build tests/io_test.cu -o out/io_test && out/io_test
 
-The lights have theirs, `tests/lights_test.py` (about a minute on a
+The lights have theirs, `tests/lights_test.py` (a few minutes on a
 GPU; python3 with numpy): the quad light against the analytic form
-factor, an Environment furnace, the map's orientation, and its
-importance sampling against uniform sampling.  It builds
-`tests/quad_test.cu` and `tests/env_test.cu`, renders with
-`--denoiser none` at high spp, and reads `--hdr` back:
+factor, an Environment furnace, the map's orientation, its
+importance sampling against uniform sampling, a sphere light's face
+and a spot's against light sampling, and multiple importance
+sampling against light sampling and the BSDF alone.  It builds
+`tests/quad_test.cu`, `tests/env_test.cu` and `tests/mis_test.cu`,
+renders with `--denoiser none` at high spp, and reads `--hdr` back:
 
     python3 tests/lights_test.py
 

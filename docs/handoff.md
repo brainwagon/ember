@@ -47,16 +47,13 @@ noise is about 10%).  `tour.cu` +3% time, noise unchanged;
 
 ## Open
 
-- `examples/teapot_mis.cu` is uncommitted in this clone: the teapot
-  in a studio (polished silver, softbox, strip, lamp) made to show
-  MIS.  At 64 spp, 960x540: light sampling 94% error against an
-  8192-spp reference and 26% too dark (despeckle clamps its rare
-  bright samples); MIS 7.7%, 0.15 s against 0.17 s.  Undecided:
-  keep it as an Example (then list it in `examples/README.md`)?
-  The comparison sheet is `out/mis_demo/mis_teapot_sheet.png`; `out/`
-  is not tracked, and the script that built it was in the session's
-  scratchpad (crops, labels and relative RMSE against the reference
-  are all it did).
+- `examples/teapot_mis.cu` is the Example that shows MIS: the
+  teapot in a studio (polished silver, softbox, strip, lamp).  At
+  64 spp, 960x540: light sampling 94% error against an 8192-spp
+  reference and 26% too dark (despeckle clamps its rare bright
+  samples); MIS 7.7%, 0.15 s against 0.17 s.  The side-by-side
+  sheet made from it (`out/mis_demo/mis_teapot_sheet.png`) is not
+  tracked; the repo keeps no images.
 - Not covered by MIS, by decision: a `dirLight` sun (a scattered ray
   sees it only through a Scene's `environment` hook), a sphere light
   without a face, lights through a pane.  `ember-diagnose` lists
