@@ -42,7 +42,7 @@ struct Inst { M34 f0, f1, i0, i1; int blas; int flags; float scale; int pad; };
 // Mat.flags (MatFlags): MF_NEE as above; MF_SEETHRU: shadow rays pass the surface tinted by b (a lit window pane,
 // thin porcelain a lamp inside shines through). M_THIN always does. M_ADDITIVE passes untinted.
 // The scalars p0..p2 sit in the free lane of a, b, e; p4..p6 are free. Generic Patterns use p0 for their scale
-// (stripes: period; dots: cell size; checker: square size; planks: board width, p1 board length; image: texture index, p4 its brightness scale).
+// (stripes: period; dots: cell size; checker: square size; planks: board width, p1 board length; image: texture index, p4 its brightness scale, 0 meaning 1).
 // A Scene's Patterns may use any of them. add() in model.h fills a, b, e, p0, rough, ior and flags.
 enum MatType { M_DIFFUSE = 0, M_PLASTIC, M_METAL, M_GLASS, M_THIN, M_EMIT, M_TRANSLUCENT, M_ADDITIVE, M_VELVET };
 enum MatFlags { MF_NEE = 1, MF_SEETHRU = 2 };
@@ -53,7 +53,7 @@ enum MatFlags { MF_NEE = 1, MF_SEETHRU = 2 };
 //   P_STRIPES  stripes of period p0 across the face (a and b); P_DOTS  dots on a 3D lattice of cell p0 (b dots on a)
 //   P_BRICK    running-bond bricks 65 x 210 mm, each brick tinted from a, mortar grey; roughness 0.8; wall along x or z
 //   P_BARK     vertical streaks of fbm noise on a; P_WOOD  bands of fbm grain between a and b (fine along y)
-//   P_CHECK    checker of squares p0 on the dominant face (a, b); P_IMAGE  texture p0 (an index into Model::texFiles) times p4
+//   P_CHECK    checker of squares p0 on the dominant face (a, b); P_IMAGE  texture p0 (an index into Model::texFiles) times p4 (0: 1)
 enum Pattern { P_NONE = 0, P_PLANKS, P_STRIPES, P_DOTS, P_BRICK, P_BARK, P_WOOD, P_CHECK, P_IMAGE, P_SCENE = 32 };
 struct Mat {
   int type, pattern; float rough, ior;

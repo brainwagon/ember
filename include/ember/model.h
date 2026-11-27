@@ -48,6 +48,11 @@ struct Model {
     mats.push_back(m); mid[n] = (int)mats.size() - 1; return (int)mats.size() - 1;
   }
   int texture(const std::string& f) { for (size_t i = 0; i < texFiles.size(); i++) if (texFiles[i] == f) return (int)i; texFiles.push_back(f); return (int)texFiles.size() - 1; }
+  // a material painted with an image: loads the texture (once per file) and makes a P_IMAGE material of `type` whose colour is
+  // the image times `scale` (a scale below 1 keeps painted whites from reading as light sources; the paintings of the film use 0.85)
+  int image(const std::string& n, const std::string& file, int type = M_DIFFUSE, float rough = 0.5f, float scale = 1.0f) {
+    int i = add(n, type, v3(1), rough, P_IMAGE, v3(0), v3(0), (float)texture(file)); mats[i].p4 = scale; return i;
+  }
   int light(std::initializer_list<const char*> groups, float weight = 1.0f, bool near = false) {
     ember::LightDef d; for (const char* g : groups) d.groups.push_back(g); d.weight = weight; d.near = near;
     lights.push_back(d); return (int)lights.size() - 1;

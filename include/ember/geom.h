@@ -52,7 +52,16 @@ inline void tri(Mesh& m, V3 a, V3 b, V3 c, int mat) {
   TriH t{{a, b, c}, {n, n, n}, {0, 0, 1, 0, 0, 1}, mat};
   m.t.push_back(t);
 }
-inline void quad(Mesh& m, V3 a, V3 b, V3 c, V3 d, int mat) { tri(m, a, b, c, mat); tri(m, a, c, d, mat); }
+// quad: corners a, b, c, d in order, two triangles a-b-c and a-c-d.  Texture coordinates: a (0,0), b (1,0), c (1,1), d (0,1),
+// so an image (v = 1 at its top) shows once, with a at its bottom left, b bottom right, c top right and d top left.
+// box() and extrude() build their faces with quadFlat, which keeps the uvs tri() gives (a quad's faces share no one mapping)
+inline void quadFlat(Mesh& m, V3 a, V3 b, V3 c, V3 d, int mat) { tri(m, a, b, c, mat); tri(m, a, c, d, mat); }
+inline void quad(Mesh& m, V3 a, V3 b, V3 c, V3 d, int mat) {
+  quadFlat(m, a, b, c, d, mat);
+  static const float uv0[6] = {0, 0, 1, 0, 1, 1}, uv1[6] = {0, 0, 1, 1, 0, 1};
+  size_t n = m.t.size();
+  for (int q = 0; q < 6; q++) { m.t[n - 2].uv[q] = uv0[q]; m.t[n - 1].uv[q] = uv1[q]; }
+}
 
 // generic parametric surface: P(u,v) with u,v in [0,1]; normals by finite differences, smooth across
 // the grid. With creaseV, a grid line where the surface turns by more than CREASE_DEG along v (the
@@ -120,7 +129,7 @@ inline void box(Mesh& m, const M34& X, V3 c, V3 h, int mat) {
   V3 p[8];
   for (int i = 0; i < 8; i++) p[i] = xfP(X, c + v3((i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z));
   int f[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
-  for (auto& q : f) quad(m, p[q[0]], p[q[1]], p[q[2]], p[q[3]], mat);
+  for (auto& q : f) quadFlat(m, p[q[0]], p[q[1]], p[q[2]], p[q[3]], mat);
 }
 inline float sgnpow(float x, float e) { return (x < 0 ? -1.f : 1.f) * powf(fabsf(x), e); }
 // superquadric "rounded box": exponent e small -> boxy (0.1..0.3), 1 -> ellipsoid
@@ -246,7 +255,7 @@ inline void extrude(Mesh& m, const M34& X, const std::vector<float>& xy, float d
     V3 a1 = v3(xy[2 * i] * frontScale, xy[2 * i + 1] * frontScale, d), b1 = v3(xy[2 * j] * frontScale, xy[2 * j + 1] * frontScale, d);
     tri(m, xfP(X, c0), xfP(X, b), xfP(X, a), mat);
     tri(m, xfP(X, c1), xfP(X, a1), xfP(X, b1), mat);
-    quad(m, xfP(X, a), xfP(X, b), xfP(X, b1), xfP(X, a1), mat);
+    quadFlat(m, xfP(X, a), xfP(X, b), xfP(X, b1), xfP(X, a1), mat);
   }
 }
 inline void append(Mesh& dst, const Mesh& src, const M34& X) {

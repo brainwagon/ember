@@ -74,8 +74,9 @@
 //   --hdr, --nrm  .exr or .pfm (anything but .exr, .png is a .pfm); .png is an 8-bit preview (--hdr: sRGB of the
 //          radiance clamped to 0..1; --nrm: n / 2 + 1/2)
 // Environment maps, m.envMap(file): .exr (half or float) or Radiance .hdr, float rgb, top row first.
-// Image textures, m.texture(file): .png, .jpg (stb_image) or binary .ppm; 8-bit sRGB texels, row 0 at the top
-// (a P_IMAGE pattern reads uv with v = 1 at the top).  Meshes: ember/mesh_io.h loads and saves OBJ and PLY on
+// Image textures, m.image(name, file) (a P_IMAGE material; m.texture(file) is the index alone): .png, .jpg (stb_image) or
+// binary .ppm; 8-bit sRGB texels, row 0 at the top (a P_IMAGE pattern reads uv with v = 1 at the top; quad() gives its
+// corners (0,0) (1,0) (1,1) (0,1), so the image shows once, upright).  Meshes: ember/mesh_io.h loads and saves OBJ and PLY on
 // the toolkit's Mesh; examples/mesh.cu shows both.
 #pragma once
 #include <cstdio>
