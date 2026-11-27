@@ -38,7 +38,9 @@ surface does not, because light sampling already covers it.
 **A sphere light is invisible unless the Scene places its face**:
 a sphere in `m.sph` with `light = index` and an `M_EMIT` material
 flagged `MF_NEE` (see `tour.cu`'s lamp).  The light's radiance
-(from `frame()`) is what the face shows.
+(from `frame()`) is what the face shows, the same from every angle:
+seen directly it is a flat bright disc, exactly what light sampling
+delivers (`tests/lights_test.py` checks both).
 
 ## Units and exposure
 

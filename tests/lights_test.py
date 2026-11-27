@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lighting tests: the quad light against the analytic form factor, the Environment map against a furnace,
-and the map's importance sampling (with BSDF sampling mixed in) against uniform sampling.  Builds tests/quad_test.cu and tests/env_test.cu
+the map's importance sampling (with BSDF sampling mixed in) against uniform sampling, and a sphere light's face against
+what light sampling delivers.  Builds tests/quad_test.cu, tests/env_test.cu and tests/mis_test.cu
 and runs them (a GPU, a few minutes).   Run from anywhere:   python3 tests/lights_test.py [--arch sm_89]
 Exits non-zero if a check fails.  Numbers are printed so they can be reported.
 
@@ -48,7 +49,7 @@ def g(x, y, h):
     return s * (x / math.sqrt(h * h + x * x) * math.atan(y / math.sqrt(h * h + x * x)) + y / math.sqrt(h * h + y * y) * math.atan(x / math.sqrt(h * h + y * y))) / (2 * math.pi)
 def form_factor(x1, x2, y1, y2, h): return g(x2, y2, h) - g(x1, y2, h) - g(x2, y1, h) + g(x1, y1, h)
 
-print("building"); build("quad_test"); build("env_test")
+print("building"); build("quad_test"); build("env_test"); build("mis_test")
 L = np.array([5.0, 4.0, 3.0]); RHO = 0.5
 
 print("\nQuad light: floor radiance under a light (albedo 0.5, L = 5 4 3), 8x8 pixels at 16384 spp, vs rho * L * F")
@@ -108,5 +109,17 @@ for kind in ("diffuse", "glossy"):
     se = math.sqrt(vu / (200000 * 32 * 32)) / mu   # the standard error of the uniform run's image mean, relative (the 200000 spp runs above)
     print(f"        the uniform run's own standard error is {se*100:.3f}% of the mean, so the {diff*100:.3f}% difference above is {diff/se:.1f} sigma")
     check(diff / se < 4, "the difference between importance and uniform sampling is within the noise of the uniform run")
+
+print("\nA sphere light's face (tests/mis_test.cu: radius 0.15 at (0, 1.5, -2), L = 40 36 32) shows the light's radiance from every angle,")
+print("so a ray that hits it gets what light sampling delivers (multiple importance sampling weighs one against the other)")
+LS = np.array([40.0, 36.0, 32.0])
+img = render("mis_test", ["--light", "sphere", "--size", "32x32", "--spp", "64", "--cam", "0,1.5,-1,0,1.5,-2,16"], "face")
+H, W, _ = img.shape
+for label, px in [("the centre", img[H // 2 - 1:H // 2 + 1, W // 2 - 1:W // 2 + 1].reshape(-1, 3).mean(0)), ("near the rim (cos 0.55)", img[H // 2, int(W * 0.95)])]:
+    check(np.abs(px / LS - 1).max() < 0.002, f"seen directly, {label}: {px.round(3)} expected {LS}")
+face = ["--light", "sphere", "--mat", "metal", "--rough", "0.1", "--size", "64x64", "--spp", "16384", "--depth", "1", "--despeckle", "off"]
+a = render("mis_test", face + ["--strategy", "light"], "face_light"); b = render("mis_test", face + ["--strategy", "bsdf"], "face_bsdf")
+lit = a.sum(2) > 0.02 * np.percentile(a.sum(2), 99.5); ratio = b[lit].sum() / a[lit].sum()
+check(abs(ratio - 1) < 0.01, f"its reflection in metal of roughness 0.1, --strategy bsdf / light: {ratio:.4f} (the face's old shading gave 0.90)")
 
 print("\n" + ("all passed" if not fails else f"{fails} FAILED")); sys.exit(1 if fails else 0)

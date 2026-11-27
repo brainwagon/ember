@@ -782,8 +782,7 @@ __global__ void renderKernel() {
         r.o = s.p + r.d * 1e-4f; continue;
       }
       if (s.type == M_EMIT) {
-        V3 Le = s.light >= 0 ? P.lights[s.light].L : s.em;
-        if (s.light >= 0) { float c = fabsf(dot(s.n, wo)); Le = Le * (0.55f + 0.7f * c * c); }
+        V3 Le = s.light >= 0 ? P.lights[s.light].L : s.em;   // a light's face shows its radiance, as light sampling delivers it
         if (countEmit || !s.nee) { if (diffuseSeen) LA += T * Le; else LB += T * Le; }
         if (!diffuseSeen && bounce == 0) { alb = v3(1); nrm = s.n; }
         break;

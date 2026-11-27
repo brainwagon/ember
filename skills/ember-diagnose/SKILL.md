@@ -62,10 +62,9 @@ clean score is not proof; pair it with an analytic test (story 2).
 - `--strategy bsdf` lights diffuse and glossy surfaces only by the
   ray they scatter (it counts every emitter it hits) instead of light
   sampling: a second estimate that must agree with the first.  The
-  two agree to 0.2% (`tests/mis_measure.py`) except where a ray hits
-  a sphere light's face, which shows about 0.9 of the light's
-  radiance (measured 0.90).  A sphere light without a face, or a sun
-  the Scene's `environment` hook does not show, goes dark.
+  two agree to 0.2% (`tests/mis_measure.py`).  A sphere light
+  without a face, or a sun the Scene's `environment` hook does not
+  show, goes dark.
 - `--despeckle off` skips post's firefly clamp, so `--hdr` holds the
   raw samples: use it with `--denoiser none` to measure noise.
 - `imgstat.py stats h.pfm --top 10` gives mean, max, NaN/Inf count,
