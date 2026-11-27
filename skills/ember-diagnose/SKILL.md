@@ -1,6 +1,6 @@
 ---
 name: ember-diagnose
-description: Diagnose an Ember render that looks wrong. Use for noisy or grainy renders that will not clear, fireflies, blown-out lines or glints, black or NaN pixels, light leaks, a scene too bright (double counting), banding or blotches, slow frames, crashes or error messages, or when asked why a path-traced image is wrong. Isolates the cause with --lights, --debug, --nrm, --matmask, --seed and --cam.
+description: Diagnose an Ember render that looks wrong. Use for noisy or grainy renders that will not clear, fireflies, blown-out lines or glints, black or NaN pixels, light leaks, a scene too bright (double counting), banding or blotches, slow frames, crashes or error messages, or when asked why a path-traced image is wrong. Isolates the cause with --lights, --debug, --nrm, --matmask, --seed, --strategy and --cam.
 ---
 
 # Diagnosing an Ember render
@@ -59,6 +59,15 @@ clean score is not proof; pair it with an analytic test (story 2).
 - `--matmask NAME` renders one material as a flat emitter on black: a
   coverage mask.  `imgstat.py mask h.pfm mask.exr` gives the mean of
   a render over those pixels ("rail pixels" in the story).
+- `--strategy bsdf` lights diffuse and glossy surfaces only by the
+  ray they scatter (it counts every emitter it hits) instead of light
+  sampling: a second estimate that must agree with the first.  The
+  two agree to 0.2% (`tests/mis_measure.py`) except where a ray hits
+  a sphere light's face, which shows about 0.9 of the light's
+  radiance (measured 0.90).  A sphere light without a face, or a sun
+  the Scene's `environment` hook does not show, goes dark.
+- `--despeckle off` skips post's firefly clamp, so `--hdr` holds the
+  raw samples: use it with `--denoiser none` to measure noise.
 - `imgstat.py stats h.pfm --top 10` gives mean, max, NaN/Inf count,
   the brightest pixels' places and the share of light in the top 0.1%
   of pixels.  Share far above a few % without a light in view means
@@ -74,8 +83,8 @@ Done when one group, one material or one surface is named.
 **Fireflies** (isolated bright pixels that move with `--seed`).
 Ember clamps what a light sample adds after the first diffuse vertex
 to 6, and post limits a pixel to 1.6 times its second-brightest
-neighbour (also with `--denoiser none`), so lone fireflies are
-softened and clusters survive.  Causes: a small bright light found
+neighbour (also with `--denoiser none`; `--despeckle off` lifts
+that), so lone fireflies are softened and clusters survive.  Causes: a small bright light found
 only by bounces (glass casts a full shadow, so light behind glass
 arrives only by chance paths); an `M_EMIT` that is not a light's
 face; a sun or lamp in an `environment` hook returned on every hit
@@ -137,6 +146,15 @@ moving lights); light reached only through glass or a mirror;
 hundreds of lights of very different power (adjust `weight`); a
 denoiser run too early (OIDN at 8 spp blotches flat floors: use 16
 or more, or `--denoiser none` to see the raw noise).
+
+**Grainy highlights on polished metal.**  Ember lights a diffuse or
+glossy surface by light sampling only, which rarely lands in a
+narrow reflection lobe.  Metal at `rough` 0.07 to about 0.15 under a
+large light is the worst case: under a 1 m quad, `--strategy bsdf`
+gave 27 times less error for the time at `rough` 0.1, and light
+sampling wins again from about 0.2 (`tests/mis_measure.py`; issue
+#1).  Until then: more spp, or `rough` below 0.07 (a mirror, which
+follows the reflected ray).
 
 **Slow frames.**  Time two frames before an hour-long range.  Isolate:
 `--cam` and `--time` to find what costs (the film runs 1.3 s with the

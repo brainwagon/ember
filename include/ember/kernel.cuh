@@ -800,12 +800,17 @@ __global__ void renderKernel() {
           if (lum(alb) < 1e-3f) alb = v3(1e-3f);
           T = T / alb;  // demodulate: LA is irradiance-like, remodulated after denoising
         }
-        V3 Ld = sampleLights<SC>(s, wo, time, R);
-        V3 c = T * Ld;
-        if (diffDepth > 0) { float m = maxc(c); if (m > 6.0f) c = c * (6.0f / m); }
-        LA += c;
-        diffDepth++;
-        if (diffDepth >= P.maxDepth) break;
+        if (P.strategy == STRAT_BSDF) {   // --strategy bsdf: no light sampling; the scattered ray counts what it hits
+          if (diffDepth >= P.maxDepth) break;
+          diffDepth++;
+        } else {
+          V3 Ld = sampleLights<SC>(s, wo, time, R);
+          V3 c = T * Ld;
+          if (diffDepth > 0) { float m = maxc(c); if (m > 6.0f) c = c * (6.0f / m); }
+          LA += c;
+          diffDepth++;
+          if (diffDepth >= P.maxDepth) break;
+        }
       }
       V3 wi; bool delta, trans;
       V3 w = bsdfSample(s, wo, R, wi, delta, trans);
@@ -813,7 +818,7 @@ __global__ void renderKernel() {
       T = T * w;
       // a delta bounce makes the next hit's emission count, except transmission through thin glass: light
       // sampling already reached lights through it (shadow rays pass M_THIN), so the ray keeps its old rule
-      countEmit = delta && (s.type == M_THIN && trans ? countEmit : true);
+      countEmit = P.strategy == STRAT_BSDF || (delta && (s.type == M_THIN && trans ? countEmit : true));
       bounce++;
       if (bounce >= 3) { float q = fminf(0.95f, maxc(T) * (diffuseSeen ? lum(alb) * 3 + 0.3f : 1.0f)); if (R.f() > q) break; T = T / q; }
       V3 off = (dot(wi, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f;
