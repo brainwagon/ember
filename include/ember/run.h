@@ -438,7 +438,18 @@ int run(int argc, char** argv) {
   Inst* dInst; EMBER_CK(cudaMalloc(&dInst, MAX_INST * sizeof(Inst)));
   Node4* dTlas; EMBER_CK(cudaMalloc(&dTlas, 2 * MAX_INST * sizeof(Node4)));
   int* dTlasIdx; EMBER_CK(cudaMalloc(&dTlasIdx, MAX_INST * sizeof(int)));
-  const int W = A.W, H = A.H, NP = W * H;
+  const int W = A.W, H = A.H; const size_t NP = (size_t)W * H;
+  // Video memory.  The frame's buffers are ~152 bytes a pixel (nine float4 images and the rgb8 output, a small
+  // set for bloom; 184 with OIDN).  When they do not fit in the free video memory, Windows (WDDM) does not fail the
+  // allocation: it pages buffers out to system memory over PCIe, and the render kernel can run 40 to 80 times slower (measured on
+  // the 8 GB RTX 4060: 0.58 s at 8960x5040, then 51 s at 9500x5300, the size where the buffers pass the free memory).
+  {
+    const size_t need = NP * (9 * 16 + 3) + (size_t)(W / 4) * (H / 4) * 5 * 16 + (A.denoiser == "oidn" ? NP * 32 : 0);
+    size_t freeB = 0, totB = 0;
+    if (cudaMemGetInfo(&freeB, &totB) == cudaSuccess && need > freeB)
+      fprintf(stderr, "warning: a %dx%d frame needs about %.1f GB of video memory for its buffers and %.1f GB is free (of %.1f GB): "
+              "the GPU would spill them to system memory, and the frame may render 40 to 80 times slower.  Use a smaller --size.\n", W, H, need / 1e9, freeB / 1e9, totB / 1e9);
+  }
   float4 *accA, *accB, *accAlb, *accNrm;
   EMBER_CK(cudaMalloc(&accA, NP * 16)); EMBER_CK(cudaMalloc(&accB, NP * 16)); EMBER_CK(cudaMalloc(&accAlb, NP * 16)); EMBER_CK(cudaMalloc(&accNrm, NP * 16));
   PostP Q{}; Q.W = W; Q.H = H; Q.accA = accA; Q.accB = accB; Q.accAlb = accAlb; Q.accNrm = accNrm;
