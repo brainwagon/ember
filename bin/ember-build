@@ -49,7 +49,8 @@ fi
 if [ "$TARGET" = "cpu" ]; then
   CXX=${CXX:-c++}
   echo "building for CPU with $CXX"
-  $CXX -O3 -std=c++17 -march=native -pthread -I"$HERE/include" "${EXTRA[@]}" -x c++ "$SRC" -o "$OUT"
+  # libraries after the source: GNU ld (--as-needed) drops a -l that comes before its first use
+  $CXX -O3 -std=c++17 -march=native -pthread -I"$HERE/include" -x c++ "$SRC" -x none "${EXTRA[@]}" -o "$OUT"
 else
   nvcc -O3 -std=c++17 -arch="$ARCH" --use_fast_math -maxrregcount=64 -lineinfo -Xptxas -v -I"$HERE/include" "${EXTRA[@]}" "$SRC" -o "$OUT" 2>&1 | grep -E "error|warning|registers|spill" | grep -Ev "(^|[^0-9])0 bytes spill stores, 0 bytes spill loads" | grep -v "#550-D" | grep -v "/third_party/" | head -30
   exit "${PIPESTATUS[0]}"

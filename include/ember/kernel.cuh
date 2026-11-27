@@ -39,7 +39,7 @@ inline unsigned int emberNaNSamples = 0;
 
 // ------------------------------------------------------------------ random numbers / noise
 struct Rnd { unsigned s; __device__ float f() { s = s * 747796405u + 2891336453u; unsigned w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; w = (w >> 22u) ^ w; return float(w >> 8) * (1.0f / 16777216.0f); } };
-__device__ __forceinline__ unsigned hcell(int x, int y, int z) { return pcg(unsigned(x) * 73856093u ^ pcg(unsigned(y) * 19349663u ^ pcg(unsigned(z) * 83492791u))); }
+HD unsigned hcell(int x, int y, int z) { return pcg(unsigned(x) * 73856093u ^ pcg(unsigned(y) * 19349663u ^ pcg(unsigned(z) * 83492791u))); }
 __device__ float vnoise(V3 p) {
   float ix = floorf(p.x), iy = floorf(p.y), iz = floorf(p.z);
   float fx = p.x - ix, fy = p.y - iy, fz = p.z - iz;
@@ -819,7 +819,7 @@ __device__ void hexSample(float u1, float u2, float u3, float& x, float& y) {
 
 // ------------------------------------------------------------------ main kernel
 template <class SC>
-HD void renderPixel(int x, int y) {
+__device__ inline void renderPixel(int x, int y) {   // device-only: it calls __device__ helpers (on the CPU __device__ is empty)
   int pix = y * P.W + x;
   Rnd R; R.s = pcg(pcg(pix * 9781u + 1u) ^ (P.frameSeed * 26699u) ^ (P.sampleBase * 7919u));
   V3 sumA = v3(0), sumB = v3(0), sumAlb = v3(0), sumN = v3(0); float sumD = 0, sumL2 = 0;
