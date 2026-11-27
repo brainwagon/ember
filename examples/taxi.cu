@@ -43,7 +43,7 @@ inline V3 sunsetDir() { return norm(v3(0.65f, 0.40f, -0.65f)); }
 void writeSky(const char* path) {
   std::vector<float> px((size_t)SKY_W * SKY_H * 3);
   const V3 sd = sunsetDir();
-  const float cosSun = cosf(2.8f * 3.14159265f / 180.0f);
+  const float cosSun = cosf(2.5f * 3.14159265f / 180.0f);
   for (int y = 0; y < SKY_H; y++) {
     for (int x = 0; x < SKY_W; x++) {
       float th = (y + 0.5f) / SKY_H * 3.14159265f;
@@ -51,22 +51,22 @@ void writeSky(const char* path) {
       V3 d = v3(sinf(th) * sinf(ph), cosf(th), -sinf(th) * cosf(ph));
       V3 c;
       if (d.y > 0) {
-        // Upper sky: deep royal dusk blue zenith to warm golden-salmon horizon
-        V3 zenith = v3(0.08f, 0.16f, 0.45f);
-        V3 horizon = v3(1.25f, 0.78f, 0.42f);
+        // Upper sky: rich twilight blue zenith to soft natural dusk horizon
+        V3 zenith = v3(0.12f, 0.26f, 0.60f);
+        V3 horizon = v3(0.68f, 0.52f, 0.42f);
         c = lerp(horizon, zenith, powf(d.y, 0.45f));
         // Sunset azimuthal glow
         float sunAngle = fmaxf(0.0f, dot(d, sd));
-        c = c + v3(1.8f, 0.95f, 0.35f) * powf(sunAngle, 3.2f);
-        // Soft evening clouds catching sunset glow
+        c = c + v3(0.55f, 0.35f, 0.18f) * powf(sunAngle, 3.0f);
+        // Soft evening clouds catching subtle sunset rim light
         float cloudPattern = sinf(ph * 4.0f + 1.2f) * sinf(d.y * 10.0f + ph * 1.5f) * 0.5f + 0.5f;
-        float cloudMask = smooth(0.52f, 0.88f, cloudPattern) * smooth(0.03f, 0.50f, d.y);
-        c = lerp(c, v3(1.45f, 0.98f, 0.72f), cloudMask * 0.7f);
-        // Sun disc
-        if (dot(d, sd) > cosSun) c = v3(750.0f, 540.0f, 260.0f);
+        float cloudMask = smooth(0.55f, 0.88f, cloudPattern) * smooth(0.03f, 0.50f, d.y);
+        c = lerp(c, v3(0.85f, 0.68f, 0.58f), cloudMask * 0.6f);
+        // Sun disc (soft, natural intensity)
+        if (dot(d, sd) > cosSun) c = v3(85.0f, 72.0f, 48.0f);
       } else {
-        // Ground in reflections: wet city pavement reflecting warm city ambient
-        c = lerp(v3(0.20f, 0.16f, 0.12f), v3(0.04f, 0.04f, 0.05f), -d.y);
+        // Ground in reflections: wet city pavement reflecting ambient night
+        c = lerp(v3(0.10f, 0.10f, 0.11f), v3(0.03f, 0.03f, 0.04f), -d.y);
       }
       for (int k = 0; k < 3; k++) {
         px[((size_t)y * SKY_W + x) * 3 + k] = (k == 0 ? c.x : k == 1 ? c.y : c.z);
@@ -161,18 +161,18 @@ struct TaxiScene {
     // ------------------------------------------------------------------ HDR Sky Dome
     std::filesystem::create_directories("out");
     writeSky("out/taxi_sky.exr");
-    // Load HDR sky dome: scale 1.25, rotated to catch the golden sunset on the car's hood & side
-    m.envMap("out/taxi_sky.exr", 1.25f, 0.35f);
+    // Load HDR sky dome: scale 0.75, rotated to catch the sunset on the car's hood & side
+    m.envMap("out/taxi_sky.exr", 0.75f, 0.35f);
 
     // ------------------------------------------------------------------ Materials
-    // Iconic NYC Taxi Yellow: glossy automotive paint with deep clearcoat
-    int matYellow = m.add("taxi_yellow", M_PLASTIC, v3(0.96f, 0.72f, 0.04f), 0.06f);
+    // Iconic NYC Taxi Yellow: authentic DuPont chrome yellow clearcoat
+    int matYellow = m.add("taxi_yellow", M_PLASTIC, v3(0.90f, 0.64f, 0.05f), 0.08f);
     // Darker yellow for lower chassis/shadowed areas
-    int matYellowDark = m.add("taxi_yellow_dark", M_PLASTIC, v3(0.82f, 0.60f, 0.03f), 0.12f);
+    int matYellowDark = m.add("taxi_yellow_dark", M_PLASTIC, v3(0.70f, 0.48f, 0.03f), 0.14f);
 
     // Iconic black-and-yellow checkerboard stripe along waistline (5cm tiles)
     int matChecker = m.add("checker_stripe", M_PLASTIC, v3(0.04f, 0.04f, 0.04f), 0.14f,
-                           P_CHECK, v3(0.96f, 0.72f, 0.04f), v3(0), 0.05f);
+                           P_CHECK, v3(0.90f, 0.64f, 0.05f), v3(0), 0.05f);
 
     // Polished automotive chrome: bumpers, grille, mirror backs, hubcaps, door handles
     int matChrome = m.add("chrome", M_METAL, v3(0.96f, 0.96f, 0.98f), 0.04f);
@@ -193,8 +193,8 @@ struct TaxiScene {
     int matHeadlightLens = m.add("headlight_lens", M_THIN, v3(0), 0.0f, P_NONE, v3(0.95f, 0.96f, 0.98f));
     // Headlight chrome reflector bowl
     int matReflector = m.add("headlight_reflector", M_METAL, v3(0.98f, 0.98f, 0.98f), 0.02f);
-    // Glowing headlight bulb
-    int matBulb = m.add("headlight_bulb", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(14.0f, 12.5f, 9.5f));
+    // Subtle glowing headlight bulb
+    int matBulb = m.add("headlight_bulb", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(6.5f, 5.8f, 4.5f));
 
     // Amber turn signals & roof lights
     int matAmber = m.add("amber_lens", M_PLASTIC, v3(0.98f, 0.52f, 0.02f), 0.08f);
@@ -204,8 +204,8 @@ struct TaxiScene {
     // Reverse light lens
     int matReverse = m.add("reverse_white", M_PLASTIC, v3(0.86f, 0.86f, 0.86f), 0.12f);
 
-    // Glowing Taxi Roof Sign (white/warm-amber illuminated acrylic)
-    int matTaxiRoofEmit = m.add("taxi_sign_emit", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(8.5f, 7.8f, 5.2f));
+    // Glowing Taxi Roof Sign (warm-white illuminated acrylic)
+    int matTaxiRoofEmit = m.add("taxi_sign_emit", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(4.8f, 4.2f, 3.0f));
     // Roof advertising panel
     int matRoofAd = m.add("roof_ad", M_PLASTIC, v3(0.90f, 0.88f, 0.82f), 0.22f);
 
@@ -215,7 +215,7 @@ struct TaxiScene {
     // Charcoal interior upholstery & dashboard
     int matInterior = m.add("interior", M_PLASTIC, v3(0.05f, 0.05f, 0.055f), 0.45f);
     // Glowing red LED digital taximeter display
-    int matMeter = m.add("taximeter_led", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(9.5f, 0.3f, 0.1f));
+    int matMeter = m.add("taximeter_led", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(5.5f, 0.2f, 0.1f));
 
     // Wet dark city asphalt roadway
     int matAsphalt = m.add("asphalt", M_PLASTIC, v3(0.055f, 0.055f, 0.060f), 0.18f);
@@ -230,12 +230,12 @@ struct TaxiScene {
     // Storefront dark green wood trim
     int matStoreTrim = m.add("store_trim", M_PLASTIC, v3(0.04f, 0.12f, 0.06f), 0.30f);
     // Warm illuminated shop window interior
-    int matStoreGlow = m.add("store_glow", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(3.8f, 3.2f, 2.2f));
+    int matStoreGlow = m.add("store_glow", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(2.5f, 2.0f, 1.4f));
 
     // Cast-iron green municipal paint (street lamp post & fire hydrant)
     int matGreenIron = m.add("green_iron", M_PLASTIC, v3(0.05f, 0.11f, 0.07f), 0.35f);
     // Street lamp glowing lantern
-    int matLampGlow = m.add("lamp_glow", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(28.0f, 22.0f, 14.0f));
+    int matLampGlow = m.add("lamp_glow", M_EMIT, v3(0), 0.5f, P_NONE, v3(0), v3(14.0f, 12.0f, 8.5f));
 
     // Fire hydrant yellow paint
     int matHydrantYellow = m.add("hydrant_yellow", M_PLASTIC, v3(0.92f, 0.68f, 0.05f), 0.25f);
@@ -661,25 +661,25 @@ struct TaxiScene {
     return Camera{pos, tgt, 33.0f, 0.005f, len(tgt - pos)};
   }
 
-  float exposure(float) { return 1.35f; }
+  float exposure(float) { return 0.65f; }
 
   void frame(float, ember::Frame& f) {
-    // Key Light: warm streetlamp illumination matching the cast-iron lamp fixture
+    // Key Light: warm-neutral streetlamp illumination
     f.lights[0] = ember::quadLight(v3(-1.50f, 3.65f, -2.60f),
                                    v3(1.20f, -0.40f, 0.0f),
                                    v3(0.0f, -0.40f, 1.20f),
-                                   v3(42.0f, 34.0f, 20.0f));
+                                   v3(16.0f, 15.0f, 13.5f));
 
-    // Rim Light: cool evening accent light from high-rear-right
+    // Rim Light: subtle cool evening accent light from high-rear-right
     f.lights[1] = ember::quadLight(v3(3.2f, 3.8f, 3.2f),
                                    v3(-1.4f, 0.0f, -1.4f),
                                    v3(0.8f, -1.2f, 0.8f),
-                                   v3(14.0f, 16.0f, 22.0f));
+                                   v3(7.5f, 9.5f, 14.0f));
 
-    // Post-processing: subtle cinematic bloom and warm grade
-    f.look.bloom = 0.05f;
-    f.look.grain = 0.006f;
-    f.look.grade = v3(1.02f, 1.00f, 0.98f);
+    // Post-processing: subtle cinematic bloom and balanced grade
+    f.look.bloom = 0.02f;
+    f.look.grain = 0.005f;
+    f.look.grade = v3(0.98f, 1.00f, 1.02f);
   }
 };
 
