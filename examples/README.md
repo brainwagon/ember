@@ -31,6 +31,14 @@ copied from.
   hard-boiled eggs (ajitama with jammy yolks), golden broth, ramen
   noodles, braised chashu pork, nori seaweed, chopped scallions, and a
   pair of tapered wooden chopsticks on a ceramic hashioki rest.
+- `taxi.cu`: a complex, detailed model of an iconic New York City yellow
+  taxi cab illuminated by a procedural golden-hour/twilight HDR sky dome
+  (`m.envMap`, `writeEXR`): sculpted automotive body with deep clearcoat
+  paint, checkered waistline, heavy push bumpers, quad headlights with
+  reflectors and glass lenses, chrome "dog dish" hubcaps on radial tires,
+  steered front wheels, illuminated roof taxi sign and ad rack, interior
+  with glowing taximeter, and a wet city street setting with cast-iron street
+  lamp, hydrant, and brick storefront facade.
 
 ## Build and render
 
