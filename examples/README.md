@@ -27,6 +27,10 @@ copied from.
   with the default `--strategy mis` at 64 spp and `--denoiser none`
   to see the highlights go from grain to clean; `--rough R` sets the
   metal.
+- `ramen.cu`: a bowl of ramen on a bamboo placemat with two halves of
+  hard-boiled eggs (ajitama with jammy yolks), golden broth, ramen
+  noodles, braised chashu pork, nori seaweed, chopped scallions, and a
+  pair of tapered wooden chopsticks on a ceramic hashioki rest.
 
 ## Build and render
 
