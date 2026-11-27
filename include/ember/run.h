@@ -607,6 +607,7 @@ int run(int argc, char** argv) {
     p.accA = accA; p.accB = accB; p.accAlb = accAlb; p.accNrm = accNrm;
     memcpy(p.scene, fr.scene, sizeof p.scene);
     EMBER_CK(cudaMemset(accA, 0, NP * 16)); EMBER_CK(cudaMemset(accB, 0, NP * 16)); EMBER_CK(cudaMemset(accAlb, 0, NP * 16)); EMBER_CK(cudaMemset(accNrm, 0, NP * 16));
+    { unsigned zero = 0; EMBER_CK(cudaMemcpyToSymbol(emberNaNSamples, &zero, sizeof zero)); }
     for (int s = 0; s < A.spp; s += A.pass) {
       p.spp = std::min(A.pass, A.spp - s); p.sampleBase = s;
       EMBER_CK(cudaMemcpyToSymbol(P, &p, sizeof(p)));
@@ -614,6 +615,8 @@ int run(int argc, char** argv) {
       EMBER_CK(cudaGetLastError());
       EMBER_CK(cudaDeviceSynchronize());
     }
+    { unsigned nan = 0; EMBER_CK(cudaMemcpyFromSymbol(&nan, emberNaNSamples, sizeof nan));
+      if (nan) fprintf(stderr, "frame %d: %u NaN samples zeroed\n", f, nan); }   // the kernel zeroes NaN radiance: a Scene or Pattern bug
     // ---- post
     float expo = 1.0f, fade = 1.0f;
     if constexpr (has_host_exposure<S>::value) expo = scene.exposure(t);

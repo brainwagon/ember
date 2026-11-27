@@ -29,6 +29,7 @@
 struct LightGrid { V3 lo; float cell; int nx, ny, nz, K; const int* idx; const int* cnt; const unsigned* mask; int maskWords; };
 __constant__ Params P;
 __constant__ LightGrid G;
+__device__ unsigned int emberNaNSamples;   // samples whose NaN radiance was zeroed this frame (read by run.h after the passes)
 
 // ------------------------------------------------------------------ random numbers / noise
 struct Rnd { unsigned s; __device__ float f() { s = s * 747796405u + 2891336453u; unsigned w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; w = (w >> 22u) ^ w; return float(w >> 8) * (1.0f / 16777216.0f); } };
@@ -818,8 +819,12 @@ __global__ void renderKernel() {
       V3 off = (dot(wi, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f;
       r = Ray{s.p + off, wi};
     }
-    if (!(LA.x == LA.x) || !(LA.y == LA.y) || !(LA.z == LA.z)) LA = v3(0);
-    if (!(LB.x == LB.x) || !(LB.y == LB.y) || !(LB.z == LB.z)) LB = v3(0);
+    {   // a NaN sample is zeroed (it would spread through the denoiser and bloom) and counted: one atomic per such sample
+      bool badA = !(LA.x == LA.x) || !(LA.y == LA.y) || !(LA.z == LA.z), badB = !(LB.x == LB.x) || !(LB.y == LB.y) || !(LB.z == LB.z);
+      if (badA) LA = v3(0);
+      if (badB) LB = v3(0);
+      if (badA || badB) { atomicAdd(&emberNaNSamples, 1u); if (!(alb.x + alb.y + alb.z + nrm.x + nrm.y + nrm.z + depth == alb.x + alb.y + alb.z + nrm.x + nrm.y + nrm.z + depth)) { alb = v3(0); nrm = v3(0); depth = 0; } }   // a NaN albedo or normal must not reach the guides either
+    }
     if (!diffuseSeen) alb = v3(0);
     sumA += LA; sumB += LB; sumAlb += alb; sumN += nrm; sumD += depth; sumL2 += lum(LA) * lum(LA);
   }
