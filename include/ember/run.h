@@ -102,6 +102,30 @@
 
 #define EMBER_CK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { fprintf(stderr, "CUDA %s at %s:%d\n", cudaGetErrorString(e), __FILE__, __LINE__); exit(1); } } while (0)
 
+#ifdef __CUDACC__
+#define EMBER_LAUNCH_RENDER(S, gs, bs) renderKernel<S><<<gs, bs>>>()
+#define EMBER_LAUNCH_RESOLVE(gs, bs, Q) kResolve<<<gs, bs>>>(Q)
+#define EMBER_LAUNCH_DESPECKLE(gs, bs, Q, cur, nxt, factor, floorv) kDespeckle<<<gs, bs>>>(Q, cur, nxt, factor, floorv)
+#define EMBER_LAUNCH_REMOD(gs, bs, Q, cur, oIn) kRemod<<<gs, bs>>>(Q, cur, oIn)
+#define EMBER_LAUNCH_ATROUS(gs, bs, Q, cur, nxt, step) kAtrous<<<gs, bs>>>(Q, cur, nxt, step)
+#define EMBER_LAUNCH_COMBINE(gs, bs, Q, cur, remod) kCombine<<<gs, bs>>>(Q, cur, remod)
+#define EMBER_LAUNCH_DOWN(gsS, bs, Q) kDown<<<gsS, bs>>>(Q)
+#define EMBER_LAUNCH_BLUR(gsS, bs, w, h, in, out, sig, horiz) kBlur<<<gsS, bs>>>(w, h, in, out, sig, horiz)
+#define EMBER_LAUNCH_TONE(gs, bs, Q) kTone<<<gs, bs>>>(Q)
+#define EMBER_LAUNCH_DEBUG(gs, bs, Q, view) kDebug<<<gs, bs>>>(Q, view)
+#else
+#define EMBER_LAUNCH_RENDER(S, gs, bs) launchRenderKernel<S>(W, H)
+#define EMBER_LAUNCH_RESOLVE(gs, bs, Q) launchResolve(Q)
+#define EMBER_LAUNCH_DESPECKLE(gs, bs, Q, cur, nxt, factor, floorv) launchDespeckle(Q, cur, nxt, factor, floorv)
+#define EMBER_LAUNCH_REMOD(gs, bs, Q, cur, oIn) launchRemod(Q, cur, oIn)
+#define EMBER_LAUNCH_ATROUS(gs, bs, Q, cur, nxt, step) launchAtrous(Q, cur, nxt, step)
+#define EMBER_LAUNCH_COMBINE(gs, bs, Q, cur, remod) launchCombine(Q, cur, remod)
+#define EMBER_LAUNCH_DOWN(gsS, bs, Q) launchDown(Q)
+#define EMBER_LAUNCH_BLUR(gsS, bs, w, h, in, out, sig, horiz) launchBlur(w, h, in, out, sig, horiz)
+#define EMBER_LAUNCH_TONE(gs, bs, Q) launchTone(Q)
+#define EMBER_LAUNCH_DEBUG(gs, bs, Q, view) launchDebug(Q, view)
+#endif
+
 namespace ember {
 
 // ------------------------------------------------------------------ what a Scene sees
@@ -642,7 +666,7 @@ int run(int argc, char** argv) {
     for (int s = 0; s < A.spp; s += A.pass) {
       p.spp = std::min(A.pass, A.spp - s); p.sampleBase = s;
       EMBER_CK(cudaMemcpyToSymbol(P, &p, sizeof(p)));
-      renderKernel<S><<<gs, bs>>>();
+      EMBER_LAUNCH_RENDER(S, gs, bs);
       EMBER_CK(cudaGetLastError());
       EMBER_CK(cudaDeviceSynchronize());
     }
@@ -655,13 +679,13 @@ int run(int argc, char** argv) {
     Q.exposure = A.exposure * expo;
     Q.fade = fade;
     Q.grain = fr.look.grain; Q.seed = f * 2654435761u; Q.bloom = fr.look.bloom; Q.sigmaL = 4.0f; Q.grade = fr.look.grade;
-    kResolve<<<gs, bs>>>(Q);
+    EMBER_LAUNCH_RESOLVE(gs, bs, Q);
     float4* cur = Q.col; float4* nxt = Q.col2;
-    if (A.despeckle) { kDespeckle<<<gs, bs>>>(Q, cur, nxt, 1.6f, 0.02f); std::swap(cur, nxt); }
+    if (A.despeckle) { EMBER_LAUNCH_DESPECKLE(gs, bs, Q, cur, nxt, 1.6f, 0.02f); std::swap(cur, nxt); }
     int remod = 0;
 #ifdef HAVE_OIDN
     if (useOidn) {
-      kRemod<<<gs, bs>>>(Q, cur, oIn);
+      EMBER_LAUNCH_REMOD(gs, bs, Q, cur, oIn);
       EMBER_CK(cudaDeviceSynchronize());
       oidnExecuteFilter(ofilt);
       const char* msg;
@@ -669,8 +693,8 @@ int run(int argc, char** argv) {
       cur = oOut; remod = 1;
     } else
 #endif
-    if (denoise) for (int it = 0; it < 4; it++) { kAtrous<<<gs, bs>>>(Q, cur, nxt, 1 << it); std::swap(cur, nxt); }
-    kCombine<<<gs, bs>>>(Q, cur, remod);
+    if (denoise) for (int it = 0; it < 4; it++) { EMBER_LAUNCH_ATROUS(gs, bs, Q, cur, nxt, 1 << it); std::swap(cur, nxt); }
+    EMBER_LAUNCH_COMBINE(gs, bs, Q, cur, remod);
     if (!A.nrm.empty()) {   // first-hit shading normals (the denoiser's guide), world space, averaged over the pixel
       std::vector<float4> nb(NP); EMBER_CK(cudaMemcpy(nb.data(), Q.guide, NP * 16, cudaMemcpyDeviceToHost));
       writeLinear(numbered(A.nrm, f), auxFmt(A.nrm), nb, W, H, 1.0f, true);
@@ -683,11 +707,11 @@ int run(int argc, char** argv) {
       if (!A.hdr.empty()) writeLinear(numbered(A.hdr, f), auxFmt(A.hdr), hb, W, H, Q.exposure);
       if (outHdr) writeLinear(numbered(outPat, f), outFmtK, hb, W, H, Q.exposure);
     }
-    kDown<<<gsS, bs>>>(Q);
+    EMBER_LAUNCH_DOWN(gsS, bs, Q);
     float sig[3] = {1.5f, 5.0f, 14.0f};
-    for (int k = 0; k < 3; k++) { kBlur<<<gsS, bs>>>(SW, SH, Q.small, Q.small2, sig[k], 1); kBlur<<<gsS, bs>>>(SW, SH, Q.small2, Q.bl[k], sig[k], 0); }
-    kTone<<<gs, bs>>>(Q);
-    if (A.debug != DBG_BEAUTY) kDebug<<<gs, bs>>>(Q, A.debug);
+    for (int k = 0; k < 3; k++) { EMBER_LAUNCH_BLUR(gsS, bs, SW, SH, Q.small, Q.small2, sig[k], 1); EMBER_LAUNCH_BLUR(gsS, bs, SW, SH, Q.small2, Q.bl[k], sig[k], 0); }
+    EMBER_LAUNCH_TONE(gs, bs, Q);
+    if (A.debug != DBG_BEAUTY) EMBER_LAUNCH_DEBUG(gs, bs, Q, A.debug);
     EMBER_CK(cudaDeviceSynchronize());
     EMBER_CK(cudaMemcpy(img.data(), Q.out, NP * 3, cudaMemcpyDeviceToHost));
     auto tf1 = std::chrono::steady_clock::now();

@@ -14,16 +14,17 @@ for src in examples/*.cu; do
   "./out/$name" --still 0 --size 640x360 --spp 64 --out "out/$name.png" --hdr "out/$name.exr" 2> "out/$name.log" || { tail -5 "out/$name.log"; echo "FAIL $name: render"; fail=1; continue; }
   OPENCV_IO_ENABLE_OPENEXR=1 python3 - "$name" <<'PY' || { echo "FAIL $name: check"; fail=1; continue; }
 import sys, os
+sys.path.insert(0, "skills/ember-diagnose")
+import imgstat
 import numpy as np
 from PIL import Image
-import cv2
 n = sys.argv[1]
 for ext in ("png", "exr"):
     p = f"out/{n}.{ext}"
     if not os.path.exists(p) or os.path.getsize(p) == 0:
         sys.exit(f"missing or empty {p}")
 png = np.asarray(Image.open(f"out/{n}.png").convert("RGB"), dtype=np.float32)
-exr = cv2.imread(f"out/{n}.exr", cv2.IMREAD_UNCHANGED)
+exr = imgstat.read(f"out/{n}.exr")
 if exr is None:
     sys.exit(f"cannot read out/{n}.exr")
 if png.shape[:2] != (360, 640) or exr.shape[:2] != (360, 640):
