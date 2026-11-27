@@ -35,6 +35,16 @@ a toy train round a lit tree); see `docs/adr/0001`.
 OIDN is linked when found at `$OIDN_DIR` (default
 `~/oidn-2.3.3.x86_64.linux`).
 
+The examples have a Makefile:
+
+    make -j render            # build examples/*.cu, render out/NAME.png
+    make teapot               # one example
+    make check                # the smoke test, examples/check.sh
+    make CPU=1 SPP=16 render  # CPU build, into out/cpu/
+
+`make help` lists the options (`ARCH`, `SIZE`, `SPP`,
+`RENDER_FLAGS`).
+
 The Scene interface: `include/ember/run.h` (host side) and
 `include/ember/kernel.cuh` (device hooks).  Terms: `GLOSSARY.md`.
 
