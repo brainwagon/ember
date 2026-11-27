@@ -56,6 +56,18 @@ copied from.
   dielectric interfaces (`M_GLASS`) under a bright summer HDRI sky dome to
   bend the submerged straw and cast physically-traced refractive caustics
   onto the sunlit tabletop.
+- `robot.cu`: an articulated humanoid robot and a complete walk cycle.
+  Every part (pelvis, spine, chest, neck, head, arms, hands, three
+  phalanges per finger and thumb, legs, feet, toes: 49 instances) is a
+  prototype placed by forward kinematics from a `Pose` of joint angles.
+  The walk is driven by the feet: each is planted, rolls heel to flat to
+  ball with the toes kept on the ground, then swings to the next plant,
+  and two-bone inverse kinematics finds the hips and knees, so the feet
+  do not slide.  The pelvis bobs, sways, turns and drops like a real
+  gait; the arms swing against the legs.  `--pose stand|tpose|wave`
+  shows other poses, and `--gait` measures one stride (foot slip,
+  lowest sole point, swing clearance, joint ranges).  The camera
+  tracks the robot over two 1 m strides, so the 48 frames loop.
 
 ## Build and render
 

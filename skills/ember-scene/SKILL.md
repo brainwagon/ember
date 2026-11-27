@@ -28,6 +28,11 @@ wrong, read `ember-diagnose`.
      sky written by the Scene, spout and handle as `tube` along a
      smooth `curve()`, a lid and knob from `revolve`, a camera that
      orbits once in `duration`.  Written from these skills alone.
+   - `robot.cu`: a character: a humanoid rig of 49 instanced parts
+     placed by forward kinematics from a `Pose` of joint angles, a
+     walk whose feet are planted and whose legs come from two-bone
+     IK, `--pose` presets, and a `--gait` command that measures foot
+     slip and ground contact.  Copy it for anything with joints.
    - `/home/markv/ember/skills/ember-scene/tour.cu` (beside this
      skill, not in `examples/`): every part of the interface once
      (all shapes, materials and Patterns; every light type; motion
