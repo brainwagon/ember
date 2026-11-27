@@ -92,7 +92,7 @@ struct RamenScene {
   static constexpr float fps = 24, duration = 1;
 
   void options(ember::Cli& cli) {
-    cli.args.maxDepth = 4; // realistic bounces through soup reflections
+    cli.args.maxDepth = 6; // realistic bounces through clear translucent broth reflections
   }
 
   void build(Model& m) {
@@ -107,8 +107,8 @@ struct RamenScene {
     // Donburi bowl: glossy Japanese indigo ceramic
     int matBowl = m.add("bowl", M_PLASTIC, v3(0.06f, 0.07f, 0.09f), 0.08f);
 
-    // Ramen broth: warm amber shoyu / tonkotsu soup, smooth liquid surface
-    int matBroth = m.add("broth", M_PLASTIC, v3(0.50f, 0.28f, 0.09f), 0.03f);
+    // Ramen broth: clear, translucent golden-amber shoyu broth (M_THIN transmits with amber tint)
+    int matBroth = m.add("broth", M_THIN, v3(0), 0.0f, P_NONE, v3(0.84f, 0.64f, 0.26f));
 
     // Noodles: golden wheat ramen noodles
     int matNoodle = m.add("noodle", M_PLASTIC, v3(0.92f, 0.76f, 0.46f), 0.26f);
@@ -177,20 +177,22 @@ struct RamenScene {
     }
 
     // ------------------------------------------------------------------ Broth (Soup)
-    // Glistening broth disc inside the bowl at y = 0.074m
-    const float brothY = bowlCenter.y + 0.070f;
-    cyl(m.stat, Mt(v3(bowlCenter.x, brothY, bowlCenter.z)), 0.088f, -0.002f, 0.0f, matBroth, 48, true);
+    // Clear, glistening broth surface inside the bowl at height 0.070m
+    const float brothLocalY = 0.070f;
+    revolve(m.stat, Mt(bowlCenter + v3(0, brothLocalY, 0)), 48, {0.088f, 0.0f}, {0.0f, 0.0f}, matBroth);
 
     // ------------------------------------------------------------------ Noodles
-    // Tangled strands of ramen noodles swirling through the soup and breaking the surface
-    for (int strand = 0; strand < 14; strand++) {
-      float aBase = strand * 0.45f;
-      float rBase = 0.025f + 0.045f * ((strand % 5) / 4.0f);
+    // Tangled strands of ramen noodles swirling through the soup; visible through the clear broth
+    for (int strand = 0; strand < 18; strand++) {
+      float aBase = strand * 0.38f;
+      float rBase = 0.022f + 0.048f * ((strand % 6) / 5.0f);
       std::vector<V3> pts;
-      for (int k = 0; k < 12; k++) {
-        float ang = aBase + k * 0.35f;
-        float rad = rBase + 0.010f * sinf(k * 1.2f + strand);
-        float ny = brothY - 0.004f + 0.006f * sinf(k * 1.5f + strand * 0.7f);
+      for (int k = 0; k < 14; k++) {
+        float ang = aBase + k * 0.32f;
+        float rad = rBase + 0.010f * sinf(k * 1.3f + strand);
+        // Deeper strands visible under the clear soup, surfacing strands breaking through
+        float depthOffset = ((strand % 3) == 0) ? -0.010f : -0.003f;
+        float ny = brothLocalY + depthOffset + 0.006f * sinf(k * 1.4f + strand * 0.8f);
         pts.push_back(bowlCenter + v3(rad * cosf(ang), ny, rad * sinf(ang)));
       }
       auto sm = curve(pts, 4);
@@ -201,7 +203,7 @@ struct RamenScene {
     // ------------------------------------------------------------------ Two Halves of Hard-Boiled Eggs
     // Half 1: Nestled in broth and noodles on the left, angled towards the camera
     {
-      M34 X1 = Mt(bowlCenter + v3(-0.038f, 0.075f, 0.005f))
+      M34 X1 = Mt(bowlCenter + v3(-0.038f, brothLocalY + 0.003f, 0.005f))
              * Mry(0.40f)
              * Mrx(0.35f)
              * Mrz(-0.15f);
@@ -210,7 +212,7 @@ struct RamenScene {
 
     // Half 2: Resting alongside on the right, slightly turned for a natural pairing
     {
-      M34 X2 = Mt(bowlCenter + v3(-0.008f, 0.076f, 0.035f))
+      M34 X2 = Mt(bowlCenter + v3(-0.008f, brothLocalY + 0.004f, 0.035f))
              * Mry(-0.65f)
              * Mrx(0.38f)
              * Mrz(0.12f);
@@ -220,7 +222,7 @@ struct RamenScene {
     // ------------------------------------------------------------------ Chashu Pork Slices
     // Tender rolled braised pork belly slices resting across the bowl
     for (int k = 0; k < 2; k++) {
-      M34 Xc = Mt(bowlCenter + v3(0.035f + k * 0.012f, 0.074f + k * 0.004f, -0.020f - k * 0.022f))
+      M34 Xc = Mt(bowlCenter + v3(0.035f + k * 0.012f, brothLocalY + 0.002f + k * 0.003f, -0.020f - k * 0.022f))
              * Mry(0.8f + k * 0.5f)
              * Mrx(0.25f);
       // Main pork meat slice
@@ -232,7 +234,7 @@ struct RamenScene {
     // ------------------------------------------------------------------ Nori Sheet
     // Crisp dark seaweed sheet standing upright against the back rim
     {
-      M34 Xn = Mt(bowlCenter + v3(-0.035f, 0.088f, -0.065f))
+      M34 Xn = Mt(bowlCenter + v3(-0.035f, brothLocalY + 0.018f, -0.065f))
              * Mry(-0.35f)
              * Mrx(0.42f);
       box(m.stat, Xn, v3(0, 0.032f, 0), v3(0.028f, 0.036f, 0.0008f), matNori);
@@ -247,7 +249,7 @@ struct RamenScene {
       {0.035f, -0.035f}
     };
     for (int i = 0; i < 10; i++) {
-      addScallionRing(m.stat, bowlCenter + v3(scPos[i][0], 0.074f, scPos[i][1]), i * 0.7f, matScallion);
+      addScallionRing(m.stat, bowlCenter + v3(scPos[i][0], brothLocalY + 0.0015f, scPos[i][1]), i * 0.7f, matScallion);
     }
 
     // ------------------------------------------------------------------ Hashioki & Chopsticks
