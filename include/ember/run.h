@@ -152,7 +152,7 @@ struct Args {
   int W = 1920, H = 1080, spp = 64, pass = 4, from = 0, to = -1, still = -1, step = 1, debug = 0, maxDepth = 2;
   unsigned seed = 0;                       // offsets the path-sampling seed (0: the Scene's own noise); post grain is unaffected
   std::string out, pipe, hdr, nrm, denoiser = "atrous", lights, maskMat;
-  int strategy = STRAT_LIGHT;              // how a diffuse or glossy vertex finds the lights (--strategy)
+  int strategy = STRAT_MIS;                // how a diffuse or glossy vertex finds the lights (--strategy)
   bool despeckle = true;                   // post's firefly clamp (--despeckle off: measure the raw noise)
   float exposure = 1.0f, time = -1.0f;
   bool camOverride = false; V3 cp, ct; float fov = 50, aperture = 0;
@@ -208,8 +208,8 @@ struct Cli {
     opt("--nrm", "PATH", "also write the first-hit shading normals: .exr (half float), .pfm, or .png (n/2 + 1/2)", [&](const char* v) { A.nrm = v; });
     opt("--seed", "N", "offset the path-sampling seed (0)", [&](const char* v) { A.seed = (unsigned)strtoul(v, nullptr, 10); });
     opt("--lights", "G1,G2,...", "keep only these light groups (the Scene's names, or indices and ranges a-b); emit: every other glowing material and the Environment; env: the Environment map alone", [&](const char* v) { A.lights = v; });
-    opt("--strategy", "light|bsdf", "how a diffuse or glossy surface finds the lights (light): light: light sampling; bsdf: only the scattered ray, which counts every emitter it hits (for measuring noise; a light no ray can hit, such as a sphere light without a face or a sun the Scene's environment does not show, goes dark)", [&](const char* v) {
-      std::string s = v; if (s == "light") A.strategy = STRAT_LIGHT; else if (s == "bsdf") A.strategy = STRAT_BSDF; else { fprintf(stderr, "bad --strategy %s (light or bsdf)\n", v); exit(2); } });
+    opt("--strategy", "mis|light|bsdf", "how a diffuse or glossy surface finds the lights (mis): mis: light sampling and the scattered ray weighed by multiple importance sampling (quad lights; the others as light); light: light sampling; bsdf: only the scattered ray, which counts every emitter it hits (for measuring noise; a light no ray can hit, such as a sphere light without a face or a sun the Scene's environment does not show, goes dark)", [&](const char* v) {
+      std::string s = v; if (s == "mis") A.strategy = STRAT_MIS; else if (s == "light") A.strategy = STRAT_LIGHT; else if (s == "bsdf") A.strategy = STRAT_BSDF; else { fprintf(stderr, "bad --strategy %s (mis, light or bsdf)\n", v); exit(2); } });
     opt("--despeckle", "on|off", "post's firefly clamp, before --hdr (on); off keeps the raw samples, for measuring noise", [&](const char* v) {
       std::string s = v; if (s == "on") A.despeckle = true; else if (s == "off") A.despeckle = false; else { fprintf(stderr, "bad --despeckle %s (on or off)\n", v); exit(2); } });
     opt("--matmask", "NAME", "render material NAME as a flat emitter on black: a pixel-coverage mask", [&](const char* v) { A.maskMat = v; });

@@ -41,6 +41,12 @@ A thin scattering medium inside a spot light's cone that makes its
 beam visible.
 _Avoid_: fog, volumetrics
 
+**Light sampling**:
+Lighting a surface by aiming a shadow ray at a chosen light, rather
+than waiting for a scattered ray to hit one.  Ember combines the two
+for glossy surfaces by multiple importance sampling (MIS).
+_Avoid_: NEE (in prose), direct lighting
+
 **Modelling toolkit**:
 Ember's shapes for building geometry from code: parametric surfaces,
 rounded boxes and rings, lathes, tubes along curves and extrusions.

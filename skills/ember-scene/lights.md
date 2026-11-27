@@ -33,7 +33,11 @@ Every light is sampled directly (resampled importance sampling) and
 is also an emitter a ray can see.  The counting rule: a camera ray,
 or one only mirrored, refracted or passed through, counts the
 emitter it hits; a ray that scattered off a diffuse or glossy
-surface does not, because light sampling already covers it.
+surface does not, because light sampling already covers it.  One
+exception, automatic: a ray scattered off metal or plastic that hits
+a quad light counts it in part, weighed against light sampling
+(multiple importance sampling), which clears glossy reflections of
+softboxes and panels (`--strategy` in ember-diagnose).
 
 **A sphere light is invisible unless the Scene places its face**:
 a sphere in `m.sph` with `light = index` and an `M_EMIT` material

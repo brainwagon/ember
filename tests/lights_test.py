@@ -122,4 +122,23 @@ a = render("mis_test", face + ["--strategy", "light"], "face_light"); b = render
 lit = a.sum(2) > 0.02 * np.percentile(a.sum(2), 99.5); ratio = b[lit].sum() / a[lit].sum()
 check(abs(ratio - 1) < 0.01, f"its reflection in metal of roughness 0.1, --strategy bsdf / light: {ratio:.4f} (the face's old shading gave 0.90)")
 
+print("\nA spot light's face fades outside its cone, as light sampling's spot does: --strategy bsdf / light on its reflection")
+spot = ["--light", "sphere", "--spot", "20,10", "--mat", "metal", "--rough", "0.1", "--size", "64x64", "--spp", "16384", "--depth", "1", "--despeckle", "off"]
+a = render("mis_test", spot + ["--strategy", "light"], "spot_light"); b = render("mis_test", spot + ["--strategy", "bsdf"], "spot_bsdf")
+lit = a.sum(2) > 0.02 * np.percentile(a.sum(2), 99.5); ratio = b[lit].sum() / a[lit].sum()
+check(abs(ratio - 1) < 0.01, f"spot 20/10 degrees: {ratio:.4f}")
+
+print("\nMultiple importance sampling (--strategy mis, the default) of a quad light on metal of roughness 0.1, whose")
+print("highlight light sampling finds badly: the mean over the lit pixels agrees with light sampling and with bsdf, and the")
+print("noise is far lower (two seeds each, 64x64 at 4096 spp)")
+for depth in ("1", "2"):   # 1: the last vertex's quadProbe; 2: the scattered ray traced on, weighed at its next hit
+    q = ["--light", "quad", "--mat", "metal", "--rough", "0.1", "--size", "64x64", "--spp", "4096", "--depth", depth, "--despeckle", "off"]
+    r = {st: [render("mis_test", q + ["--strategy", st, "--seed", str(k)], f"q_{st}{k}") for k in (1, 2)] for st in ("light", "mis", "bsdf")}
+    lit = r["light"][0].sum(2) > 0.02 * np.percentile(r["light"][0].sum(2), 99.5)
+    tot = {st: 0.5 * (r[st][0][lit].sum() + r[st][1][lit].sum()) for st in r}
+    var = {st: ((r[st][0] - r[st][1])[lit] ** 2).mean() for st in r}   # twice the per-pixel variance of one render
+    check(abs(tot["mis"] / tot["light"] - 1) < 0.01 and abs(tot["mis"] / tot["bsdf"] - 1) < 0.01,
+          f"--depth {depth}: mis / light {tot['mis'] / tot['light']:.4f}, mis / bsdf {tot['mis'] / tot['bsdf']:.4f}")
+    check(var["mis"] < var["light"] / 10, f"--depth {depth}: per-pixel variance mis / light {var['mis'] / var['light']:.3f} (measured 0.003)")
+
 print("\n" + ("all passed" if not fails else f"{fails} FAILED")); sys.exit(1 if fails else 0)

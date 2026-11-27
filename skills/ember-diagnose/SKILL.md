@@ -59,12 +59,14 @@ clean score is not proof; pair it with an analytic test (story 2).
 - `--matmask NAME` renders one material as a flat emitter on black: a
   coverage mask.  `imgstat.py mask h.pfm mask.exr` gives the mean of
   a render over those pixels ("rail pixels" in the story).
-- `--strategy bsdf` lights diffuse and glossy surfaces only by the
-  ray they scatter (it counts every emitter it hits) instead of light
-  sampling: a second estimate that must agree with the first.  The
-  two agree to 0.2% (`tests/mis_measure.py`).  A sphere light
-  without a face, or a sun the Scene's `environment` hook does not
-  show, goes dark.
+- `--strategy` is how diffuse and glossy surfaces find the lights.
+  `mis` (the default) weighs light sampling against the scattered ray
+  for quad lights seen by metal or plastic; `light` is light sampling
+  alone (Ember before MIS); `bsdf` only the scattered ray, which
+  counts every emitter it hits.  All three must agree: they do to
+  0.2% (`tests/mis_measure.py`), so a difference is a bug.  Under
+  `bsdf` a sphere light without a face, or a sun the Scene's
+  `environment` hook does not show, goes dark.
 - `--despeckle off` skips post's firefly clamp, so `--hdr` holds the
   raw samples: use it with `--denoiser none` to measure noise.
 - `imgstat.py stats h.pfm --top 10` gives mean, max, NaN/Inf count,
@@ -146,14 +148,17 @@ hundreds of lights of very different power (adjust `weight`); a
 denoiser run too early (OIDN at 8 spp blotches flat floors: use 16
 or more, or `--denoiser none` to see the raw noise).
 
-**Grainy highlights on polished metal.**  Ember lights a diffuse or
-glossy surface by light sampling only, which rarely lands in a
-narrow reflection lobe.  Metal at `rough` 0.07 to about 0.15 under a
-large light is the worst case: under a 1 m quad, `--strategy bsdf`
-gave 27 times less error for the time at `rough` 0.1, and light
-sampling wins again from about 0.2 (`tests/mis_measure.py`; issue
-#1).  Until then: more spp, or `rough` below 0.07 (a mirror, which
-follows the reflected ray).
+**Grainy highlights on polished metal.**  Light sampling rarely
+lands in a narrow reflection lobe, so metal at `rough` 0.07 to about
+0.2 reflecting a large light is noisy unless MIS covers it.  It does
+for quad lights (measured, error at equal time against light
+sampling under a 1 m quad: metal 0.1, 42 times less; metal 0.2,
+2.8; plastic 0.2, 2.1; diffuse and `rough` 0.4, no change;
+`tests/mis_measure.py`).
+Sphere lights and the Environment map are not yet covered (issue
+#1): a polished reflection of one stays grainy.  Make the light a
+quad, add spp, or go below `rough` 0.07 (a mirror, which follows the
+reflected ray).
 
 **Slow frames.**  Time two frames before an hour-long range.  Isolate:
 `--cam` and `--time` to find what costs (the film runs 1.3 s with the
