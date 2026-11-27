@@ -48,6 +48,14 @@ copied from.
   steering wheel and glowing red taximeter, and a two-sided Manhattan
   brick brownstone streetscape with striped storefront awnings, cast-iron
   street lamps, and fire hydrant.
+- `highball.cu`: a sunlit heavy-base highball glass full of chilled water
+  and partially melted floating ice cubes, with a hollow red-and-white
+  spiral-striped paper straw, a 12-ribbed translucent tropical paper
+  cocktail umbrella (`M_TRANSLUCENT`), condensation droplets, and trapped
+  micro-bubbles on a travertine patio table; uses optically accurate nested
+  dielectric interfaces (`M_GLASS`) under a bright summer HDRI sky dome to
+  bend the submerged straw and cast physically-traced refractive caustics
+  onto the sunlit tabletop.
 
 ## Build and render
 
