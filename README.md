@@ -19,7 +19,8 @@ a toy train round a lit tree); see `docs/adr/0001`.
 - Thin lens with hexagonal bokeh; Haze in spot light cones.
 - GGX plastic and metal, glass, thin glass, translucent sheets,
   velvet, emitters; procedural and image Patterns.
-- Files: OBJ and PLY meshes in and out, .png and .jpg textures,
+- Files: OBJ and PLY meshes in and out, .png and .jpg textures
+  (`m.image`),
   .png, .exr (half float) and .pfm output; .exr and .hdr
   Environment maps (`examples/`).
 - Denoising (edge-aware a-trous, or Intel Open Image Denoise), bloom,

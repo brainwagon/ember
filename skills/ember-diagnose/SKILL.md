@@ -93,8 +93,16 @@ runs after that.  Use `--matmask` to measure the surface, `--lights`
 for which light it reflects.  Story 1.
 
 **Black or NaN pixels.**  A NaN radiance is replaced by 0, so NaNs
-show as black specks, not NaN files; `imgstat.py stats` counts any
-that reach the image.  Whole black surfaces: a normal flipped by a
+show as black specks, not NaN files.  Ember counts them: after a
+frame in which any sample was zeroed it prints `frame N: K NaN
+samples zeroed` on stderr (K counts samples, spp times pixels
+covered; none printed means none occurred).  Find the surface with
+`--matmask` and `--lights`, or by shrinking `--cam` until K drops;
+the usual sources are a Pattern or `surface` hook that divides by
+zero or takes the square root or log of a negative, and a
+normalised zero vector.  `imgstat.py stats` counts any NaN that
+reaches the image (the kernel clears the albedo, normal and depth
+of such a sample too).  Whole black surfaces: a normal flipped by a
 `surface` hook; glass with inward winding (dark, mirror-like; build
 it outward); a light never set in `frame()`, or set at the wrong
 index (the index is the order of `m.light` calls); a `frame` or hook
@@ -134,27 +142,38 @@ or more, or `--denoiser none` to see the raw noise).
 `--cam` and `--time` to find what costs (the film runs 1.3 s with the
 camera in the dark, 7.9 s at the tree); `--lights none` against full
 shows light-sampling cost; `--size` and `--spp` scale linearly.  A
-frame over about 50 megapixels is off the cliff: 8960x5040 took
-0.56 s and 10000x5625 took 50 s at 4 spp (video memory is probably
-oversubscribed; render large images in tiles or smaller).  The
-`ptxas` lines in the build output give registers and spills of the
-render kernel: 64 registers is the cap, spills print only when
-non-zero (1266 bytes for `tour.cu`, with its hooks; none for the
-Examples).  The film tried caps of 72, 80 and 96: slower than 64
+frame over about 50 megapixels is off the cliff, and the cause is
+measured: video memory.  The buffers take 152 bytes a pixel (179
+with OIDN); when they pass the free video memory (7.4 GB, so 50
+megapixels, on the RTX 4060) Windows pages them to system memory and
+the render kernel can run 40 to 80 times slower: 9000x5000 took
+0.57 s six times in six, 10000x5625 took 1.07 s or 47 s about
+equally often at 4 spp.  A ballast allocation that left a 9
+megapixel frame too little memory did the same (8.5 s against 0.13
+s), so it is not a buffer size or the launch grid.  Ember prints
+`warning: a WxH frame needs about X GB of video memory ...` before
+it renders; render smaller (`tests/fixes_test.py` checks all of
+this).  The `ptxas` lines in the build output give registers and
+spills of the render kernel: 64 registers is the cap; they print
+only when non-zero, which every Scene is (stores/loads in bytes:
+1278/1660 for `tour.cu`, 1242/1584 for the Examples, 978/1040 for
+the film).  The film tried caps of 72, 80 and 96: slower than 64
 although they spill less.  Its other trials (block shape, one
 process with overlapped frames, a distance-culled stack) were within
 1%; the alias table gave 1.5% against an estimate of 5 to 15%, the
 4-wide BVH 16%.  Measure before building.
 
-**Crashes and messages.**  Every one prints a line and exits 1:
+**Crashes and messages.**  Most print a line and exit 1:
 `CUDA <error> at file:line`; `N instances (at most 256)` (merge
 static parts into `m.stat`); `BVH: traversal needs a stack of N`;
 `instance of unknown prototype "x"`; `instances(t) and instances(t +
 shutter) placed N and M parts`; `no material x`; `too many textures`
 (16); `cannot read texture x`; `more than 16 quad lights`; `more than
-4 hazed lights`; `haze on light N: not a spot light, ignored`;
-`this build has no OIDN support`; `unknown option`; `--out needs
-%04d to write more than one frame`.
+4 hazed lights`; `this build has no OIDN support`; `unknown option`;
+`--out needs %04d to write more than one frame`.  Two warnings let
+the run go on: `haze on light N: not a spot light, ignored`, and the
+two above (`frame N: K NaN samples zeroed`, `warning: a WxH frame
+needs ... video memory`).
 
 Done when the cause is named, a change removes the symptom in the
 small reproduction from step 1, and the same change leaves two seeds

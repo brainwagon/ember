@@ -1,6 +1,7 @@
 #!/bin/bash
 # Smoke test of the skills' code: builds skills/ember-scene/tour.cu (every part of the Scene interface), renders a
 # still in each output format and with each Light group alone, and checks the results with ember-diagnose/imgstat.py.
+# Then runs tests/fixes_test.py (the fixes to quad uvs, m.image, --depth, NaN warnings, huge frames).
 # Fails on a build error, a missing file, NaN or Inf, an all-black image, or groups that do not add up to the full render.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,4 +22,5 @@ ratio = s.mean() / full.mean()
 print(f"light groups add up to {ratio:.4f} of the full render")
 sys.exit(0 if full.mean() > 1e-3 and abs(ratio - 1) < 0.03 else "FAIL: black image, or the groups do not add up")
 PY
+python3 tests/fixes_test.py   # quad uvs, m.image, --depth, the NaN count, the huge-frame cliff (about a minute)
 echo "skills: all passed"

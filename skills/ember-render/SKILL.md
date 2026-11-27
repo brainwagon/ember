@@ -20,8 +20,9 @@ It prints `building with OIDN from ...` when Intel Open Image Denoise
 is linked (`$OIDN_DIR`, default `~/oidn-2.3.3.x86_64.linux`); without
 it `--denoiser oidn` stops with an error.  `--arch sm_89` is the
 default (the RTX 4060).  `ptxas` lines show registers and spills of
-the render kernel (64 registers; a Scene with device hooks spills a
-little: 1266 bytes for `tour.cu`, about 930 for the film).
+the render kernel (64 registers) and its spills: every Scene spills
+a little (stores/loads in bytes: 1278/1660 for `tour.cu`, 1242/1584
+for the Examples, 978/1040 for the film).
 
 ## Command line
 
@@ -44,11 +45,24 @@ own, then the debug views); read it.  What it does not say:
   camera for every frame (fov in degrees, default 50; aperture the
   lens radius in metres, default 0; focus is the distance to the
   target).
+- `--depth N` is how many diffuse or glossy vertices a path may have
+  (default 2: direct light plus one bounce; 1 is direct light only; a
+  closed room wants 4 to 6).  A Scene may set another default
+  (`cornell.cu` sets 6).
 - `--seed N` changes the noise; a frame is otherwise identical bit for
   bit on every run (its seed is the frame number).
 - A bad option, a missing `%04d` for several frames or too many
   instances stops the run with a message and a non-zero exit.
   Run one GPU render at a time.
+- Warnings on stderr, the run goes on: `frame N: K NaN samples
+  zeroed` (the Scene produced NaN radiance, see `ember-diagnose`),
+  and `warning: a WxH frame needs about X GB of video memory ...`.
+- Frame size is limited by video memory: the buffers take 152 bytes
+  a pixel (184 with OIDN), so the RTX 4060's 7.4 GB free holds about
+  50 megapixels (9000x5000 renders in 0.57 s at 4 spp).  Past that
+  Ember warns first, and the frame may take 47 s instead of 1 s
+  (measured at 10000x5625; whether it does varies from run to run).
+  Render at most about 45 megapixels, or smaller, and scale up.
 
 ## Samples and denoiser: what they cost
 

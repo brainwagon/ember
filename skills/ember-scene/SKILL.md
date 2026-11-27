@@ -85,9 +85,11 @@ int main(int c, char** v) { return ember::run<MyScene>(c, v); }
   colour cast).  `f.on("group")` is false while `--lights` switches
   the group off.
 - `options(cli)` adds `--flags` (`cli.opt`) or commands that run after
-  `build()` (`cli.command`).  Ember has no flag for bounce count: set
-  `cli.args.maxDepth` there (default 2 diffuse vertices: direct light
-  plus one bounce; `cornell.cu` uses 6).
+  `build()` (`cli.command`), and may set the defaults of Ember's own
+  options.  Bounces are Ember's `--depth N` (default 2 diffuse or
+  glossy vertices: direct light plus one bounce); a Scene that wants
+  more sets `cli.args.maxDepth` in `options` (`cornell.cu` uses 6)
+  and the command line still overrides it.
 - Scene parameters: a plain struct of at most 64 bytes, stored with
   `f.params(S{...})` and read on the GPU with `sceneParams<S>()`.
 - Frame `f` is at `t = f / fps`; a still is `--still N`.  The default
@@ -99,7 +101,9 @@ Metres; y up; right-handed; linear Rec.709; aperture radius in
 metres; time in seconds.  Radiance times exposure of 1.0 comes out as
 80% (linear) after the ACES curve, and about 3 is white.  Surfaces
 are two-sided (winding is free) except M_GLASS (see Limits).  Image
-textures have row 0 at the top; OBJ uvs have v = 0 at the bottom.
+textures have row 0 at the top; uvs have v = 0 at the bottom (OBJ
+too), so `quad(a, b, c, d)` shows an image once, upright, with `a`
+at its bottom left, `b` bottom right, `c` top right, `d` top left.
 Use real sizes (a 6 cm vase is 0.06): the ray epsilons below assume
 them.
 
@@ -113,7 +117,8 @@ them.
 | `m.stat` (a `Mesh`) | static triangles in world space; every shape of the toolkit appends here |
 | `m.sph` (`SphH{c, r, mat, light}`) | static spheres (exact, cheap); `light >= 0` makes one the visible face of that light |
 | `m.protos[name] = Proto{mesh, spheres}` | geometry of a moving part, in its own frame |
-| `m.texture(file)` | index of an image texture (`.png`, `.jpg`, `.ppm`), the `p0` of a `P_IMAGE` material |
+| `m.image(name, file, type=M_DIFFUSE, rough=.5, scale=1)` | a material painted with an image (`.png`, `.jpg`, `.ppm`): loads the texture and makes the `P_IMAGE` material; returns its index |
+| `m.texture(file)` | index of an image texture, the `p0` of a `P_IMAGE` material (`m.image` calls it) |
 | `m.light({groups}, weight=1, near=false)` | declares a light; returns its index |
 | `m.glow(group, mat)` | puts a glowing material in a Light group (default "emit") |
 | `m.grid` | the near-light grid (see Limits) |
@@ -169,8 +174,6 @@ each axle on it.
   face the eye.  A normal it changes must still face the eye, or
   that hit goes black (measured: flipping it blackens the surface).
   A `pattern` hook runs before the fix, so it may tilt `s.n`.
-- `P_IMAGE` multiplies the texture by `p4`, which starts at 0:
-  set `m.mats[i].p4 = 1` or the texture renders black.
 - A sky in an `environment` hook is not in any Light group unless the
   Scene gates it (`f.on("emit")`, as in `tour.cu`).  Return the sky
   always, and a sun disc that is also a light only when `countEmit`.

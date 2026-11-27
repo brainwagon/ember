@@ -97,13 +97,12 @@ struct TourScene : TourDevice {
     int seeM = m.add("window", M_DIFFUSE, v3(0.05f), 0.5f, P_NONE, v3(1.0f, 0.8f, 0.4f), v3(3.0f, 2.2f, 1.2f), 0, 1.5f, MF_SEETHRU);   // see MatFlags
     m.glow("window", seeM);   // --lights window: this emission alone
 
-    // an image texture: written here so the Scene has no assets; m.texture() returns its index, P_IMAGE's p0
+    // an image texture: written here so the Scene has no assets; m.image() loads it and makes the P_IMAGE material
     std::filesystem::create_directories("out");
     { const int N = 64; std::vector<unsigned char> img(N * N * 3);
       for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) { bool on = ((x / 8) + (y / 8)) & 1; img[(y * N + x) * 3] = on ? 230 : 30; img[(y * N + x) * 3 + 1] = (unsigned char)(x * 4); img[(y * N + x) * 3 + 2] = (unsigned char)(y * 4); }
       ember::writePNG("out/tour_tex.png", img.data(), N, N); }
-    int imgM = m.add("image", M_DIFFUSE, v3(1), 0.5f, P_IMAGE, v3(0), v3(0), (float)m.texture("out/tour_tex.png"));
-    m.mats[imgM].p4 = 0.8f;   // P_IMAGE brightness scale
+    int imgM = m.image("image", "out/tour_tex.png", M_DIFFUSE, 0.5f, 0.8f);   // loads the texture; 0.8 is the brightness scale
 
     // ---- the room: a floor and a back wall (a quad is two triangles; two-sided, so the winding does not matter)
     quad(m.stat, v3(-4, 0, 3), v3(4, 0, 3), v3(4, 0, -2.4f), v3(-4, 0, -2.4f), floorM);

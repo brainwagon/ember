@@ -27,7 +27,7 @@ radians.  `PI` is defined by the kernel header.
 
 ```cpp
 tri(m, a, b, c, mat);              // one triangle, flat normal
-quad(m, a, b, c, d, mat);          // two triangles a-b-c, a-c-d
+quad(m, a, b, c, d, mat);          // two triangles a-b-c, a-c-d; uvs a (0,0) b (1,0) c (1,1) d (0,1)
 box(m, X, centre, halfExtents, mat);          // flat normals
 ```
 

@@ -53,7 +53,7 @@ position, so it sticks to a moving part.  `p0` and the colours:
 | `P_BARK` | vertical streaks of noise | a |
 | `P_WOOD` | bands of fbm grain, fine along y | a..b |
 | `P_CHECK` | checker on the dominant face | p0 square size; a, b |
-| `P_IMAGE` | texture, bilinear, sRGB | p0 = `m.texture(file)`, **p4 brightness scale: set it (1) or it is black** |
+| `P_IMAGE` | texture, bilinear, sRGB | p0 = `m.texture(file)`, p4 brightness scale (0 means 1); `m.image(...)` sets both |
 
 `P_NONE` is plain. A Scene's own Patterns take ids from `P_SCENE` (32)
 and are shaded in its `pattern` hook (`tour.cu`: `P_RINGS`,
@@ -68,16 +68,25 @@ sees.
 
 ## Image textures
 
-`m.texture("a.png")` returns an index (at most 16); `.png`, `.jpg`
-(8-bit sRGB) and binary `.ppm`.  `P_IMAGE` reads `uv` with v = 1 at
-the top row.  A `quad` gives each of its two triangles the uvs
-`(0,0) (1,0) (0,1)`, so a texture on it shows twice, sheared (checked
-by rendering).  For a whole-image mapping use `param` with one cell:
+`m.image(name, "a.png")` loads a texture (at most 16 files; `.png`,
+`.jpg` (8-bit sRGB) and binary `.ppm`) and makes the `P_IMAGE`
+material: `m.image(name, file, type = M_DIFFUSE, rough = 0.5, scale
+= 1)`.  `scale` multiplies the colour (below 1 keeps painted whites
+from reading as light sources: the film's paintings use 0.85).  By
+hand, `m.add(.., P_IMAGE, .., (float)m.texture(file))` and
+`m.mats[i].p4 = scale`; a `p4` left at 0 means 1.
+
+`P_IMAGE` reads `uv` with v = 1 at the top row.  `quad(m, a, b, c, d,
+mat)` gives its corners the uvs `a (0,0) b (1,0) c (1,1) d (0,1)`, so
+an image shows once, upright when `a b c d` run anticlockwise seen
+from the front with `a b` along the bottom:
 
 ```cpp
-param(m.stat, Mid(), 1, 1, mat,
-      [](float u, float v) { return v3(-1 + 2 * u, 0, 1 - 2 * v); });
+int pic = m.image("pic", "a.png");
+quad(m.stat, v3(-1, 0, 0), v3(1, 0, 0), v3(1, 2, 0), v3(-1, 2, 0), pic);
 ```
 
-(a 2 m square on the floor, the image upright seen from above with
-the top towards -z), or a loaded OBJ with uvs.
+`box` and `extrude` keep the uvs of their faces as they were (not a
+mapping to rely on); for a whole-image mapping on a curved or gridded
+surface use `param` (its u, v run 0 to 1 over the surface), or a
+loaded OBJ with uvs.

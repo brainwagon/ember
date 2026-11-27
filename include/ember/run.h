@@ -63,6 +63,8 @@
 // heuristic), so a sun in the sky casts a sharp shadow and glossy surfaces reflect the sky without noise.  A ray that
 // scattered on and misses does not count it (the rule above).  --lights keeps it with the group "env" or "emit".
 //
+// Diagnostics on stderr: `frame N: K NaN samples zeroed` when the kernel had to clear NaN radiance (K samples), and a warning
+// before a frame whose buffers do not fit in free video memory (see the allocation below).
 // The command line (see Cli::usage for the list) is owned by Ember; a Scene adds to it with cli.opt (a
 // value or a flag) and cli.command (runs after build(), then the program exits).
 //
