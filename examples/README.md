@@ -27,18 +27,27 @@ copied from.
   with the default `--strategy mis` at 64 spp and `--denoiser none`
   to see the highlights go from grain to clean; `--rough R` sets the
   metal.
-- `ramen.cu`: a bowl of ramen on a bamboo placemat with two halves of
-  hard-boiled eggs (ajitama with jammy yolks), golden broth, ramen
-  noodles, braised chashu pork, nori seaweed, chopped scallions, and a
-  pair of tapered wooden chopsticks on a ceramic hashioki rest.
-- `taxi.cu`: a complex, detailed model of an iconic New York City yellow
-  taxi cab illuminated by a procedural golden-hour/twilight HDR sky dome
-  (`m.envMap`, `writeEXR`): sculpted automotive body with deep clearcoat
-  paint, checkered waistline, heavy push bumpers, quad headlights with
-  reflectors and glass lenses, chrome "dog dish" hubcaps on radial tires,
-  steered front wheels, illuminated roof taxi sign and ad rack, interior
-  with glowing taximeter, and a wet city street setting with cast-iron street
-  lamp, hydrant, and brick storefront facade.
+- `ramen.cu`: a bowl of shoyu ramen on a split-bamboo makisu placemat over
+  a walnut plank counter, lit by a procedural izakaya HDRI environment map
+  (`m.envMap`) and soft food-photography lighting: custom device `pattern()`
+  shaders for the artisanal stoneware donburi bowl, clear translucent broth
+  (`M_THIN`) with aroma oil droplets and micro-ripples, wavy submerged ramen
+  noodles, two halves of marinated ajitama eggs with jammy radial-gradient
+  yolks, rolled braised chashu pork with spiral marbling, fluted pink-swirl
+  narutomaki, crisp curved nori sheets, clustered scallions, and rosewood
+  chopsticks on a celadon ceramic hashioki rest.
+- `taxi.cu`: a classic New York City yellow taxi cab on a damp Manhattan
+  avenue at twilight, illuminated by a procedural twilight HDRI sky dome
+  (`m.envMap`, `writeEXR`): sculpted automotive body with real semicircular
+  wheel arches, flared fender lips, flush checkerboard waistline and panel
+  shut lines via a custom `pattern()` shader, watertight tumblehome
+  greenhouse, backlit `"TAXI"` roof topper, recessed chrome eggcrate grille,
+  quad headlights with reflectors, heavy push bumpers with procedural
+  `"7Y24"` NY license plates (`writePNG`), outward-facing chrome "dog dish"
+  hubcaps and beauty trim rings on steered radial tires, interior with
+  steering wheel and glowing red taximeter, and a two-sided Manhattan
+  brick brownstone streetscape with striped storefront awnings, cast-iron
+  street lamps, and fire hydrant.
 
 ## Build and render
 
