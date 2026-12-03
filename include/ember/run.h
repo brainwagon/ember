@@ -169,6 +169,7 @@ struct Frame {
   alignas(16) float scene[16] = {};
   const std::string& lightSet;
   Look look;                   // the finish (post)
+  float envScale = -1;         // the Environment map's brightness this frame (negative: the Model's envMap scale)
   // light `light` (a spot: see spot()) carries a haze of density sigma per metre, followed reach metres from the camera
   void haze(int light, float sigma, float reach = 3.0f) { hazes.push_back(Haze{light, sigma, reach}); }
   bool on(const char* group) const { return lightSet.empty() || inList(lightSet, group, -1); }
@@ -630,7 +631,8 @@ int run(int argc, char** argv) {
     if (hasEnv) {
       Light e{}; e.type = L_ENV; e.cosOuter = -2; e.pad0 = -1;
       const bool on = fr.on("env") || fr.on("emit");   // --lights keeps the map with "env" or "emit"
-      e.L = v3(on ? envH.meanLum * model.env.scale : 0.0f); P0.env.scale = on ? model.env.scale : 0.0f;
+      const float es = fr.envScale >= 0 ? fr.envScale : model.env.scale;
+      e.L = v3(on ? envH.meanLum * es : 0.0f); P0.env.scale = on ? es : 0.0f;
       all.push_back(e);
       P0.env.light = (int)all.size() - 1;
     } else P0.env.light = -1;
@@ -650,6 +652,24 @@ int run(int argc, char** argv) {
     if (nLt) { EMBER_CK(cudaMemcpy(dLights, all.data(), nLt * sizeof(Light), cudaMemcpyHostToDevice)); EMBER_CK(cudaMemcpy(dAlias, alias.data(), nLt * sizeof(LightAlias), cudaMemcpyHostToDevice)); }
     // ---- camera
     Camera c0 = scene.camera(t), c1 = scene.camera(t + shutter);
+    // A cut inside the shutter (the Scene switching camera set-ups between t and t + shutter) blurs the
+    // frame between two unrelated views: a huge streak.  Spot it by comparing the camera's change across
+    // this frame's shutter with the change across the neighbouring frames' shutters: a cut is a big jump
+    // here that neither neighbour has.  Scenes should choose a set-up from the frame start, as for any
+    // discrete change (see camera() above).
+    if (!A.camOverride) {
+      auto change = [](const Camera& a, const Camera& b) {   // position (in units of the subject distance) + turn (radians) + zoom
+        const float d = fmaxf(len(a.tgt - a.pos), 1e-6f);
+        const V3 fa = norm(a.tgt - a.pos), fb = norm(b.tgt - b.pos);
+        return len(b.pos - a.pos) / d + acosf(fminf(fmaxf(dot(fa, fb), -1.0f), 1.0f)) + fabsf(b.fov - a.fov) / fmaxf(a.fov, 1e-3f);
+      };
+      const float here = change(c0, c1);
+      const float before = change(scene.camera(t - 1 / FPS), scene.camera(t - 1 / FPS + shutter));
+      const float after = change(scene.camera(t + 1 / FPS), scene.camera(t + 1 / FPS + shutter));
+      if (here > 0.02f && here > 4.0f * fmaxf(before, after))
+        fprintf(stderr, "frame %d: the camera jumps within the shutter (%.3f, against %.3f and %.3f in the frames either side): a cut mid-frame?  Choose the camera set-up from the frame start.\n",
+                f, here, before, after);
+    }
     if (A.camOverride) { c0 = c1 = Camera{A.cp, A.ct, A.fov, 0, len(A.ct - A.cp), A.roll}; if (A.aperture > 0) c0.aperture = c1.aperture = A.aperture; }
     auto mk = [&](const Camera& c) {
       Cam C; V3 fw = norm(c.tgt - c.pos), rt = norm(cross(fw, v3(0, 1, 0))), upv = cross(rt, fw);
