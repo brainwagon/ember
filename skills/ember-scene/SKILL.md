@@ -164,11 +164,11 @@ each axle on it.
 
 ## Limits (all from the code; the host refuses or says so)
 
-- Instances: at most 254 of your own per frame (256 in all; the
+- Instances: at most 2046 of your own per frame (2048 in all; the
   static triangles and static spheres take two).  Beyond that:
-  `N instances (at most 256)`.  Merge parts that never move into
+  `N instances (at most 2048)`.  Merge parts that never move into
   `m.stat`.
-- BVH stack: 64 for a prototype's tree, 24 for the instance tree.
+- BVH stack: 64 for a prototype's tree, 64 for the instance tree.
   The host prints `stack N` in the `BVH:` line and refuses to render
   past the limit; the film (1.2 M triangles) needs 49.
 - Textures 16; quad lights 16; Haze on at most 4 spot lights; Scene

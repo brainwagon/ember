@@ -102,7 +102,7 @@ __device__ __forceinline__ void instMats(const Inst& I, float time, M34& F, M34&
 }
 // ---- 4-wide BVH traversal. A stack entry is a node index (>= 0) or a leaf reference (< 0, leafRef).
 #define BLAS_STACK 64
-#define TLAS_STACK 32
+#define TLAS_STACK 64
 // entry distance of one child box, or INF on a miss. nod = -o * id, so each slab is one fma
 __device__ __forceinline__ float slab(float lx, float hx, float ly, float hy, float lz, float hz, V3 id, V3 nod, float tmax) {
   const float t0x = fmaf(lx, id.x, nod.x), t1x = fmaf(hx, id.x, nod.x);

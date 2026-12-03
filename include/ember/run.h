@@ -470,7 +470,7 @@ int run(int argc, char** argv) {
   Mat* dMats; EMBER_CK(cudaMalloc(&dMats, std::max<size_t>(1, model.mats.size()) * sizeof(Mat)));
   Light* dLights; EMBER_CK(cudaMalloc(&dLights, std::max(1, nLt) * sizeof(Light)));
   LightAlias* dAlias; EMBER_CK(cudaMalloc(&dAlias, std::max(1, nLt) * sizeof(LightAlias)));
-  const int MAX_INST = 256;
+  const int MAX_INST = 2048;   // instance buffers (208 B each); the brianwagon crowd scenes need ~500
   Inst* dInst; EMBER_CK(cudaMalloc(&dInst, MAX_INST * sizeof(Inst)));
   Node4* dTlas; EMBER_CK(cudaMalloc(&dTlas, 2 * MAX_INST * sizeof(Node4)));
   int* dTlasIdx; EMBER_CK(cudaMalloc(&dTlasIdx, MAX_INST * sizeof(int)));
