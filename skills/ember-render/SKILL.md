@@ -45,6 +45,12 @@ own, then the debug views); read it.  What it does not say:
   camera for every frame (fov in degrees, default 50; aperture the
   lens radius in metres, default 0; focus is the distance to the
   target).
+- `--anim` is a motion check, not a render: camera-headlight
+  shading of first hits (no shadows, bounces, depth of field, motion
+  blur, haze, bloom or grain), no denoiser, 2 spp unless `--spp` is
+  given.  A 640x360 frame of the tour takes about 0.01 s, so a whole
+  animation previews in seconds; check timing and the camera path
+  with it before a path-traced contact sheet.
 - `--depth N` is how many diffuse or glossy vertices a path may have
   (default 2: direct light plus one bounce; 1 is direct light only; a
   closed room wants 4 to 6).  A Scene may set another default

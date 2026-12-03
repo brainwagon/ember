@@ -414,20 +414,42 @@ __device__ V3 bsdfEval(const Surf& s, V3 wo, V3 wi, float& pdf) {
   float Fo = schlick(o.z, 0.04f);
   return v3(Fr * D * G2 / (4 * fmaxf(o.z, 1e-6f))) + s.alb * ((1 - Fo) * i.z / PI);
 }
+// deterministic Fresnel reflection & transmission directions for M_GLASS (returns true if both branches exist)
+__device__ __forceinline__ bool glassSplit(const Surf& s, V3 wo, V3& wiR, V3& wiT, float& Fr) {
+  V3 ng = s.front ? s.ng : -s.ng;
+  V3 n  = s.front ? s.n  : -s.n;
+  if (dot(n, ng) < 0) n = ng;
+  float ci = dot(wo, n);
+  if (ci < 1e-3f) {
+    float dg = dot(wo, ng), t = fminf(1.0f, (1e-3f - ci) / fmaxf(dg - ci, 1e-6f));
+    n = norm(n * (1.0f - t) + ng * t);
+    ci = fmaxf(dot(wo, n), 1e-4f);
+  }
+  float eta = s.front ? s.ior : 1.0f / s.ior;
+  Fr = fresnelD(ci, eta);
+  wiR = n * (2 * ci) - wo;
+  if (dot(wiR, ng) <= 0) wiR = norm(wiR + ng * (0.01f - dot(wiR, ng)) * 2.0f);
+  if (Fr >= 0.9999f) { wiT = wiR; return false; }
+  float e = 1.0f / eta;
+  float ct = sqrtf(fmaxf(0.f, 1 - e * e * (1 - ci * ci)));
+  wiT = norm(-wo * e + n * (e * ci - ct));
+  if (dot(wiT, ng) >= 0) {
+    float cg = fmaxf(dot(wo, ng), 1e-4f);
+    float ctg = sqrtf(fmaxf(0.f, 1 - e * e * (1 - cg * cg)));
+    wiT = norm(-wo * e + ng * (e * cg - ctg));
+  }
+  return Fr > 1e-4f;
+}
 // sample a direction; returns weight = f*cos/pdf. delta set for perfectly specular events.  pdfOut: the pdf (per
 // unit solid angle) of the direction, as bsdfEval gives it (0 for a delta event or no sample)
 __device__ V3 bsdfSample(const Surf& s, V3 wo, Rnd& R, V3& wi, bool& delta, bool& transmit, float& pdfOut) {
   delta = false; transmit = false; pdfOut = 0;
   if (s.type == M_GLASS) {
     delta = true;
-    V3 n = s.front ? s.ng : -s.ng;
-    float eta = s.front ? s.ior : 1.0f / s.ior;
-    float ci = dot(wo, n);
-    float Fr = fresnelD(ci, eta);
-    if (R.f() < Fr) { wi = n * (2 * ci) - wo; return v3(1); }
-    float e = 1.0f / eta;
-    float ct = sqrtf(fmaxf(0.f, 1 - e * e * (1 - ci * ci)));
-    wi = norm(-wo * e + n * (e * ci - ct));
+    V3 wiR, wiT; float Fr;
+    glassSplit(s, wo, wiR, wiT, Fr);
+    if (R.f() < Fr) { wi = wiR; return v3(1); }
+    wi = wiT;
     transmit = true;
     return s.front ? s.trans : v3(1);
   }
@@ -839,9 +861,13 @@ __device__ inline void renderPixel(int x, int y) {   // device-only: it calls __
       r.d = norm(pf - r.o);
     }
     V3 T = v3(1), LA = v3(0), LB = v3(0), alb = v3(0), nrm = v3(0); float depth = 0;
-    bool countEmit = true, diffuseSeen = false; int diffDepth = 0, passes = 0;
+    struct Split { Ray r; V3 T; int bounce; };
+    Split splits[4]; int nSplit = 0;
+    bool isSplit = false, hasGuide = false;
+    bool countEmit = true, diffuseSeen = false; int diffDepth = 0, passes = 0, bounce = 0;
     bool misOn = false; float misPdf = 0; V3 misP = v3(0), misO = v3(0);   // MIS: the last scattered ray's pdf, vertex and origin
-    for (int bounce = 0; bounce < 10 && passes < 24; passes++) {
+    while (true) {
+    for (; bounce < 10 && passes < 24; passes++) {
       Hit h;
       bool hitAny = trace<SC>(r, time, h);
       if (passes == 0 && P.nHaze > 0) LB += T * hazeAll(r, hitAny ? h.t : INF, R, time);
@@ -851,49 +877,67 @@ __device__ inline void renderPixel(int x, int y) {   // device-only: it calls __
           if (passes == 0) depth = tq;
           // after a diffuse or glossy vertex, MIS weighs the hit against light sampling (misO: the ray may have passed M_ADDITIVE)
           const float wq = countEmit ? 1.0f : misOn ? misWeight(misPdf, pickPdfAt(misP, ql) * quadPdf(P.lights[ql], r.d, len(r.o + r.d * tq - misO))) : 0.0f;
-          if (wq > 0) { V3 e = P.lights[ql].L * wq; if (diffuseSeen) LA += T * e; else LB += T * e; }
-          if (!diffuseSeen && bounce == 0) { alb = v3(1); V3 qn = norm(cross(P.lights[ql].sdir, P.lights[ql].e2)); nrm = dot(qn, r.d) > 0 ? -qn : qn; }
+          if (wq > 0) { V3 e = P.lights[ql].L * wq; if (diffuseSeen && !isSplit) LA += T * e; else LB += T * e; }
+          if (!isSplit && !diffuseSeen && bounce == 0) { hasGuide = true; alb = v3(1); V3 qn = norm(cross(P.lights[ql].sdir, P.lights[ql].e2)); nrm = dot(qn, r.d) > 0 ? -qn : qn; }
           break;
         }
       }
       if (!hitAny) {
         if constexpr (has_environment<SC>::value) {
           V3 env = SC::environment(r, time, countEmit);
-          if (diffuseSeen) LA += T * env; else LB += T * env;
+          if (diffuseSeen && !isSplit) LA += T * env; else LB += T * env;
         } else if (P.env.W && countEmit) {   // the map is sampled as a light, so a ray that scattered on does not count it
           V3 env = envRadiance(r.d);
-          if (diffuseSeen) LA += T * env; else LB += T * env;
+          if (diffuseSeen && !isSplit) LA += T * env; else LB += T * env;
         }
         // except by MIS: then the map's share (what light sampling estimates, whatever a hook shows)
-        if (misOn && P.env.W && !countEmit) LA += T * envRadiance(r.d) * misWeight(misPdf, pickPdfAt(misP, P.env.light) * envPdf(r.d));
+        if (misOn && P.env.W && !countEmit) {
+          V3 em = T * envRadiance(r.d) * misWeight(misPdf, pickPdfAt(misP, P.env.light) * envPdf(r.d));
+          if (!isSplit) LA += em; else LB += em;
+        }
         break;
       }
       Surf s; getSurf<SC>(h, r, time, s);
       V3 wo = -r.d;
       if (passes == 0) { depth = h.t; }
       if (s.type == M_ADDITIVE) {   // adds its (pattern-shaped) emission and the ray goes on through
-        if (countEmit) { if (diffuseSeen) LA += T * s.em; else LB += T * s.em; }
+        if (countEmit) { if (diffuseSeen && !isSplit) LA += T * s.em; else LB += T * s.em; }
         r.o = s.p + r.d * 1e-4f; continue;
       }
       if (s.type == M_EMIT) {
         const V3 Le = s.light >= 0 ? faceLe(s.light, r.d) : s.em;   // a light's face shows what light sampling delivers
-        if (countEmit || !s.nee) { if (diffuseSeen) LA += T * Le; else LB += T * Le; }
-        else if (misOn && s.light >= 0) LA += T * Le * misWeight(misPdf, pickPdfAt(misP, s.light) * spherePdf(P.lights[s.light], misO));
-        if (!diffuseSeen && bounce == 0) { alb = v3(1); nrm = s.n; }
+        if (countEmit || !s.nee) { if (diffuseSeen && !isSplit) LA += T * Le; else LB += T * Le; }
+        else if (misOn && s.light >= 0) {
+          V3 em = T * Le * misWeight(misPdf, pickPdfAt(misP, s.light) * spherePdf(P.lights[s.light], misO));
+          if (!isSplit) LA += em; else LB += em;
+        }
+        if (!isSplit && !diffuseSeen && bounce == 0) { hasGuide = true; alb = v3(1); nrm = s.n; }
         break;
       }
       if constexpr (has_surface<SC>::value) SC::surface(s, R);
+      if (P.strategy == STRAT_HEADLIGHT) {
+        // Primary-ray camera-headlight diffuse preview (--anim / --strategy headlight):
+        // no shadow rays, no secondary bounces, subtle top-down hemisphere fill so 3D form reads clearly.
+        const float ndv = fmaxf(0.0f, dot(s.n, wo));
+        const float shade = 0.16f + 0.72f * ndv + 0.18f * (0.5f + 0.5f * s.n.y);
+        const V3 base = (s.type == M_GLASS || s.type == M_THIN) ? s.trans : s.alb;
+        LB += T * (base * shade + s.em);
+        break;
+      }
       // emission of materials that are not lights (a glowing diffuse surface, a Pattern's s.em)
-      if (maxc(s.em) > 0) { if (diffuseSeen) LA += T * s.em; else LB += T * s.em; }
+      if (maxc(s.em) > 0) { if (diffuseSeen && !isSplit) LA += T * s.em; else LB += T * s.em; }
       bool isDelta = (s.type == M_GLASS || s.type == M_THIN || (s.type == M_METAL && s.rough < 0.07f));
       bool mis = false;   // MIS at this vertex (misAt): both its light sample and its scattered ray are weighed
       if (!isDelta) {
         if (!diffuseSeen) {
           diffuseSeen = true;
-          V3 a = (s.type == M_METAL) ? s.alb : s.alb + v3(0.04f);
-          alb = T * a; nrm = s.n;
-          if (lum(alb) < 1e-3f) alb = v3(1e-3f);
-          T = T / alb;  // demodulate: LA is irradiance-like, remodulated after denoising
+          if (!isSplit) {
+            hasGuide = true;
+            V3 a = (s.type == M_METAL) ? s.alb : s.alb + v3(0.04f);
+            alb = T * a; nrm = s.n;
+            if (lum(alb) < 1e-3f) alb = v3(1e-3f);
+            T = T / alb;  // demodulate: LA is irradiance-like, remodulated after denoising
+          }
         }
         if (P.strategy == STRAT_BSDF) {   // --strategy bsdf: no light sampling; the scattered ray counts what it hits
           if (diffDepth >= P.maxDepth) break;
@@ -904,12 +948,34 @@ __device__ inline void renderPixel(int x, int y) {   // device-only: it calls __
           V3 Ld = sampleLights<SC>(s, wo, time, R, mis);
           V3 c = T * Ld;
           if (diffDepth > 0) { float m = maxc(c); if (m > 6.0f) c = c * (6.0f / m); }
-          LA += c;
+          if (!isSplit) LA += c; else LB += c;
           diffDepth++;
           if (diffDepth >= P.maxDepth) {
-            if (mis) LA += T * misProbe<SC>(s, wo, time, R);
+            if (mis) { V3 mp = T * misProbe<SC>(s, wo, time, R); if (!isSplit) LA += mp; else LB += mp; }
             break;
           }
+        }
+      }
+      // Deterministic Fresnel split on primary delta glass hits: eliminates low-probability reflection noise
+      if (s.type == M_GLASS && !isSplit && !diffuseSeen && nSplit < 4) {
+        V3 wiR, wiT; float Fr;
+        if (glassSplit(s, wo, wiR, wiT, Fr)) {
+          V3 wR = v3(Fr), wT = (s.front ? s.trans : v3(1)) * (1.0f - Fr);
+          bool reflDom = Fr >= 0.5f;
+          V3 wiMain = reflDom ? wiR : wiT, wMain = reflDom ? wR : wT;
+          V3 wiSub  = reflDom ? wiT : wiR, wSub  = reflDom ? wT : wR;
+          V3 subT = T * wSub;
+          if (maxc(subT) > 1e-4f) {
+            V3 offSub = (dot(wiSub, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f;
+            splits[nSplit++] = Split{Ray{s.p + offSub, wiSub}, subT, bounce + 1};
+          }
+          T = T * wMain;
+          countEmit = true;
+          bounce++;
+          V3 offMain = (dot(wiMain, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f;
+          r = Ray{s.p + offMain, wiMain};
+          misOn = false;
+          continue;
         }
       }
       V3 wi; bool delta, trans; float pdfB;
@@ -920,12 +986,22 @@ __device__ inline void renderPixel(int x, int y) {   // device-only: it calls __
       // sampling already reached lights through it (shadow rays pass M_THIN), so the ray keeps its old rule
       countEmit = P.strategy == STRAT_BSDF || (delta && (s.type == M_THIN && trans ? countEmit : true));
       bounce++;
-      if (bounce >= 3) { float q = fminf(0.95f, maxc(T) * (diffuseSeen ? lum(alb) * 3 + 0.3f : 1.0f)); if (R.f() > q) break; T = T / q; }
+      // Skip Russian roulette on low-throughput split delta rays (e.g. 4% Fresnel reflection crossing back through glass)
+      if (bounce >= 3 && (!delta || bounce >= 7)) {
+        float q = fminf(0.95f, maxc(T) * (diffuseSeen && !isSplit ? lum(alb) * 3 + 0.3f : 1.0f));
+        if (R.f() > q) break;
+        T = T / q;
+      }
       V3 off = (dot(wi, s.ng) >= 0 ? s.ng : -s.ng) * 2e-4f;
       r = Ray{s.p + off, wi};
       // MIS on the next hit: only straight after a diffuse or glossy vertex (a delta bounce counts emission fully, or,
       // through a thin pane, not at all: light sampling reached the light through it)
       misOn = !delta && pdfB > 0 && mis; misPdf = pdfB; misP = s.p; misO = r.o;
+    }
+    if (nSplit == 0) break;
+    Split sp = splits[--nSplit];
+    r = sp.r; T = sp.T; bounce = sp.bounce; passes = 1;
+    countEmit = true; diffuseSeen = false; diffDepth = 0; misOn = false; isSplit = true;
     }
     {   // a NaN sample is zeroed (it would spread through the denoiser and bloom) and counted: one atomic per such sample
       bool badA = !(LA.x == LA.x) || !(LA.y == LA.y) || !(LA.z == LA.z), badB = !(LB.x == LB.x) || !(LB.y == LB.y) || !(LB.z == LB.z);
@@ -933,7 +1009,7 @@ __device__ inline void renderPixel(int x, int y) {   // device-only: it calls __
       if (badB) LB = v3(0);
       if (badA || badB) { atomicAdd(&emberNaNSamples, 1u); if (!(alb.x + alb.y + alb.z + nrm.x + nrm.y + nrm.z + depth == alb.x + alb.y + alb.z + nrm.x + nrm.y + nrm.z + depth)) { alb = v3(0); nrm = v3(0); depth = 0; } }   // a NaN albedo or normal must not reach the guides either
     }
-    if (!diffuseSeen) alb = v3(0);
+    if (!hasGuide) alb = v3(0);
     sumA += LA; sumB += LB; sumAlb += alb; sumN += nrm; sumD += depth; sumL2 += lum(LA) * lum(LA);
   }
   float4 a = P.accA[pix], b = P.accB[pix], c = P.accAlb[pix], d = P.accNrm[pix];

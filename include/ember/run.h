@@ -236,8 +236,10 @@ struct Cli {
     opt("--nrm", "PATH", "also write the first-hit shading normals: .exr (half float), .pfm, or .png (n/2 + 1/2)", [&](const char* v) { A.nrm = v; });
     opt("--seed", "N", "offset the path-sampling seed (0)", [&](const char* v) { A.seed = (unsigned)strtoul(v, nullptr, 10); });
     opt("--lights", "G1,G2,...", "keep only these light groups (the Scene's names, or indices and ranges a-b); emit: every other glowing material and the Environment; env: the Environment map alone", [&](const char* v) { A.lights = v; });
-    opt("--strategy", "mis|light|bsdf", "how a diffuse or glossy surface finds the lights (mis): mis: at metal and plastic, light sampling and the scattered ray weighed by multiple importance sampling (quads, sphere lights with a face, the Environment map); light: light sampling; bsdf: only the scattered ray, which counts every emitter it hits (for measuring noise; a light no ray can hit, such as a sphere light without a face or a sun the Scene's environment does not show, goes dark)", [&](const char* v) {
-      std::string s = v; if (s == "mis") A.strategy = STRAT_MIS; else if (s == "light") A.strategy = STRAT_LIGHT; else if (s == "bsdf") A.strategy = STRAT_BSDF; else { fprintf(stderr, "bad --strategy %s (mis, light or bsdf)\n", v); exit(2); } });
+    opt("--strategy", "mis|light|bsdf|headlight", "how a diffuse or glossy surface finds the lights (mis): mis: at metal and plastic, light sampling and the scattered ray weighed by multiple importance sampling (quads, sphere lights with a face, the Environment map); light: light sampling; bsdf: only the scattered ray, which counts every emitter it hits; headlight: fast primary-ray camera-headlight diffuse preview (no shadows or bounces)", [&](const char* v) {
+      std::string s = v; if (s == "mis") A.strategy = STRAT_MIS; else if (s == "light") A.strategy = STRAT_LIGHT; else if (s == "bsdf") A.strategy = STRAT_BSDF; else if (s == "headlight") A.strategy = STRAT_HEADLIGHT; else { fprintf(stderr, "bad --strategy %s (mis, light, bsdf or headlight)\n", v); exit(2); } });
+    opt("--anim", "", "fast motion-check preview: camera-headlight diffuse shading, no secondary rays, no denoiser (2 spp unless --spp is given)", [&](const char*) {
+      A.strategy = STRAT_HEADLIGHT; A.denoiser = "none"; A.despeckle = false; if (A.spp == 64) A.spp = 2; });
     opt("--despeckle", "on|off", "post's firefly clamp, before --hdr (on); off keeps the raw samples, for measuring noise", [&](const char* v) {
       std::string s = v; if (s == "on") A.despeckle = true; else if (s == "off") A.despeckle = false; else { fprintf(stderr, "bad --despeckle %s (on or off)\n", v); exit(2); } });
     opt("--matmask", "NAME", "render material NAME as a flat emitter on black: a pixel-coverage mask", [&](const char* v) { A.maskMat = v; });
@@ -659,14 +661,17 @@ int run(int argc, char** argv) {
       C.o = c.pos; C.w = fw; C.u = rt * (th * W / H); C.v = upv * th; return C; };
     Params p = P0;
     p.mats = dMats; p.lights = dLights; p.lightAlias = dAlias; p.nLights = nLt; p.inst = dInst; p.tlas = dTlas; p.tlasIdx = dTlasIdx;
-    p.W = W; p.H = H; p.cam0 = mk(c0); p.cam1 = mk(c1); p.aperture = c0.aperture; p.focus = c0.focus; p.time0 = t; p.shutter = shutter;
+    p.W = W; p.H = H; p.cam0 = mk(c0); p.cam1 = mk(c1);
+    p.aperture = A.strategy == STRAT_HEADLIGHT ? 0.0f : c0.aperture;
+    p.focus = c0.focus; p.time0 = t;
+    p.shutter = A.strategy == STRAT_HEADLIGHT ? 0.0f : shutter;
     p.nHaze = 0; p.nQuad = 0; p.env = P0.env; p.nFace = 0;
     for (int i = 0; i < nL; i++) if (all[i].type == L_SPHERE && all[i].pad0 >= 0 && maxc(all[i].L) > 0) p.nFace++;
     for (int i = 0; i < nL; i++) if (all[i].type == L_QUAD && maxc(all[i].L) > 0) {
       if (p.nQuad == MAX_QUAD) { fprintf(stderr, "more than %d quad lights\n", MAX_QUAD); return 1; }
       p.quad[p.nQuad++] = i;
     }
-    for (const Haze& h : fr.hazes) {
+    if (A.strategy != STRAT_HEADLIGHT) for (const Haze& h : fr.hazes) {
       if (h.sigma <= 0) continue;
       if (h.light < 0 || h.light >= nL || fr.lights[h.light].type != L_SPHERE || fr.lights[h.light].cosOuter < -1) { fprintf(stderr, "haze on light %d: not a spot light, ignored\n", h.light); continue; }
       if (p.nHaze == MAX_HAZE) { fprintf(stderr, "more than %d hazed lights\n", MAX_HAZE); return 1; }
@@ -692,7 +697,8 @@ int run(int argc, char** argv) {
     if constexpr (has_host_fade<S>::value) fade = scene.fade(t);
     Q.exposure = A.exposure * expo;
     Q.fade = fade;
-    Q.grain = fr.look.grain; Q.seed = f * 2654435761u; Q.bloom = fr.look.bloom; Q.sigmaL = 4.0f; Q.grade = fr.look.grade;
+    Q.grain = A.strategy == STRAT_HEADLIGHT ? 0.0f : fr.look.grain; Q.seed = f * 2654435761u;
+    Q.bloom = A.strategy == STRAT_HEADLIGHT ? 0.0f : fr.look.bloom; Q.sigmaL = 4.0f; Q.grade = fr.look.grade;
     EMBER_LAUNCH_RESOLVE(gs, bs, Q);
     float4* cur = Q.col; float4* nxt = Q.col2;
     if (A.despeckle) { EMBER_LAUNCH_DESPECKLE(gs, bs, Q, cur, nxt, 1.6f, 0.02f); std::swap(cur, nxt); }

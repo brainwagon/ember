@@ -67,7 +67,10 @@ clean score is not proof; pair it with an analytic test (story 2).
   hits.  All three must agree: they do to
   0.2% (`tests/mis_measure.py`), so a difference is a bug.  Under
   `bsdf` a sphere light without a face, or a sun the Scene's
-  `environment` hook does not show, goes dark.
+  `environment` hook does not show, goes dark.  `headlight` is not
+  a light strategy but a preview (what `--anim` uses): first hits
+  shaded from the camera, no shadows or bounces, so it agrees with
+  nothing.
 - `--despeckle off` skips post's firefly clamp, so `--hdr` holds the
   raw samples: use it with `--denoiser none` to measure noise.
 - `imgstat.py stats h.pfm --top 10` gives mean, max, NaN/Inf count,

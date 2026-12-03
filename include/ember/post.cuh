@@ -70,20 +70,21 @@ HD void atrousPixel(PostP Q, const float4* in, float4* outc, int step, int x, in
   outc[i] = make_float4(r.x, r.y, r.z, vsum / (wsum * wsum));
 }
 
-// OIDN wants the full (albedo-modulated) diffuse radiance, with albedo and normal as guides
+// OIDN wants the full HDR beauty radiance (albedo-modulated diffuse + direct/delta LB), with albedo and normal as guides
 HD void remodPixel(PostP Q, const float4* in, float4* outc, int x, int y) {
   int i = y * Q.W + x;
-  float4 c = in[i], a = Q.alb[i];
-  outc[i] = make_float4(c.x * a.x, c.y * a.y, c.z * a.z, 0);
+  float4 c = in[i], a = Q.alb[i], b = Q.accB[i];
+  float n = fmaxf(Q.accA[i].w, 1.0f);
+  outc[i] = make_float4(c.x * a.x + b.x / n, c.y * a.y + b.y / n, c.z * a.z + b.z / n, 0);
 }
 
-// filt holds demodulated radiance (remod = 0, a-trous / none) or full radiance (remod = 1, OIDN)
+// filt holds demodulated radiance (remod = 0, a-trous / none) or full denoised beauty (remod = 1, OIDN)
 HD void combinePixel(PostP Q, const float4* filt, int remod, int x, int y) {
   int i = y * Q.W + x;
   float4 f = filt[i], a = Q.alb[i], b = Q.accB[i];
   float n = fmaxf(Q.accA[i].w, 1.0f);
-  V3 d = remod ? v3(fmaxf(f.x, 0.f), fmaxf(f.y, 0.f), fmaxf(f.z, 0.f)) : v3(f.x * a.x, f.y * a.y, f.z * a.z);
-  V3 c = d + v3(b.x, b.y, b.z) / n;
+  V3 c = remod ? v3(fmaxf(f.x, 0.f), fmaxf(f.y, 0.f), fmaxf(f.z, 0.f))
+               : v3(f.x * a.x, f.y * a.y, f.z * a.z) + v3(b.x, b.y, b.z) / n;
   Q.hdr[i] = make_float4(c.x, c.y, c.z, 0);
 }
 

@@ -104,8 +104,8 @@ enum DebugView { DBG_BEAUTY = 0, DBG_ALBEDO, DBG_NORMAL, DBG_DEPTH, DBG_EMISSION
 
 // --strategy: how a diffuse or glossy vertex finds the lights (kernel.cuh, the path loop)
 // mis: light sampling and the scattered ray, weighed by multiple importance sampling (at metal and plastic; quads,
-// sphere lights with a face and the Environment map)
-enum Strategy { STRAT_LIGHT = 0, STRAT_BSDF = 1, STRAT_MIS = 2 };
+// sphere lights with a face and the Environment map); headlight: primary-ray camera-headlight diffuse (--anim)
+enum Strategy { STRAT_LIGHT = 0, STRAT_BSDF = 1, STRAT_MIS = 2, STRAT_HEADLIGHT = 3 };
 
 struct Cam { V3 o, u, v, w; };  // w forward, u right, v up (scaled by tan(fov/2), aspect)
 struct Params {
