@@ -627,9 +627,11 @@ int run(int argc, char** argv) {
       lg.idx = upload(gIdx); lg.cnt = upload(gCnt); lg.mask = upload(gMask);
       EMBER_CK(cudaMemcpyToSymbol(G, &lg, sizeof(lg)));
     }
-    // ---- lights: picked by power (luminance x area, or a direction's fixed share), times the light's weight.  A quad
-    // light's power is its radiance x area x pi (x 2 if two-sided), on the same scale as a sphere light's; the map is
-    // picked by its mean radiance (what a point sees of it is about pi times that)
+    // ---- lights: picked by power, times the light's weight.  The scale is 4000 / pi times the irradiance a light gives
+    // a point facing it at 1 m: a sphere light's lum(L) x pi r^2, a dirLight's lum(L) x its disc's solid angle
+    // 2 pi (1 - cos half angle) (whatever the distance), the map's pi x its mean radiance.  A quad light's power is
+    // its radiance x area x pi (x 2 if two-sided), on the same scale as a sphere light's.  (A dirLight once had a fixed
+    // 6: a bright sun beside a few fill lights was picked 0.2% of the time and sunlit surfaces sparkled at low spp.)
     std::vector<Light> all = fr.lights;
     if (hasEnv) {
       Light e{}; e.type = L_ENV; e.cosOuter = -2; e.pad0 = -1;
@@ -643,7 +645,7 @@ int run(int argc, char** argv) {
     std::vector<float> pw(nLt); float tot = 0;
     for (int i = 0; i < nLt; i++) {
       Light& l = all[i];
-      float w = l.type == L_DIR ? (maxc(l.L) > 0 ? 6.0f : 0.0f)
+      float w = l.type == L_DIR ? lum(l.L) * 2 * PI * (1 - l.r) * (4000.0f / PI)
               : l.type == L_QUAD ? lum(l.L) * len(cross(l.sdir, l.e2)) * (l.twoSided ? 2.0f : 1.0f) * (4000.0f / (4 * PI))
               : l.type == L_ENV ? lum(l.L) * 4000.0f * model.env.weight
               : lum(l.L) * l.r * l.r * 4000.0f;

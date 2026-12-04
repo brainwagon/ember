@@ -66,7 +66,9 @@ light things and `--exposure 0.9` (`teapot.cu`).  The Cornell
 quad light is 18.4 15.6 8 with exposure 1.7.
 
 Lights are picked in proportion to power (luminance x area x
-`weight`), mixed with the near-light grid; use `weight` to rebalance.
+`weight`; a `dirLight`, luminance x its disc's solid angle, on the
+same scale: the irradiance it gives), mixed with the near-light grid;
+use `weight` to rebalance.
 
 ## Haze (a visible beam)
 
