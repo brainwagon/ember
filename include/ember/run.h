@@ -30,7 +30,7 @@
 //                                                fov is vertical, in degrees; aperture is the radius of the lens in
 //                                                metres (0: pinhole, no depth of field); focus is a distance in metres
 //   optional (found by name, as the device hooks are)
-//     static constexpr float shutter;            seconds open; default half a frame
+//     static constexpr float shutter;            seconds open; default half a frame (--shutter overrides)
 //     void   frame(float t, Frame& f);           per frame, once: animate f.mats (a copy of m.mats; look names up
 //                                                with f.model.M(name)) and f.lights (one per m.light, all zero;
 //                                                set them with sphereLight/dirLight/quadLight/spot), set the Scene
@@ -184,6 +184,7 @@ struct Args {
   int strategy = STRAT_MIS;                // how a diffuse or glossy vertex finds the lights (--strategy)
   bool despeckle = true;                   // post's firefly clamp (--despeckle off: measure the raw noise)
   float exposure = 1.0f, time = -1.0f;
+  float shutter = -1.0f;                   // seconds open (--shutter); < 0: the Scene's own
   bool camOverride = false; V3 cp, ct; float fov = 50, aperture = 0, roll = 0;
 };
 struct Cli {
@@ -226,6 +227,8 @@ struct Cli {
     opt("--cam", "px,py,pz,tx,ty,tz[,fov[,aperture[,roll]]]", "camera by position, target, vertical FOV in degrees (50), aperture radius in metres (0: pinhole) and roll in degrees (0: level)", [&](const char* v) {
       float c[9] = {0}; sscanf(v, "%f,%f,%f,%f,%f,%f,%f,%f,%f", c, c + 1, c + 2, c + 3, c + 4, c + 5, c + 6, c + 7, c + 8);
       A.camOverride = true; A.cp = v3(c[0], c[1], c[2]); A.ct = v3(c[3], c[4], c[5]); A.fov = c[6] > 0 ? c[6] : 50; A.aperture = c[7]; A.roll = c[8]; });
+    opt("--shutter", "S", "seconds the shutter is open, for motion blur (the Scene's, default half a frame; 0: none, a sharp still)",
+        [&](const char* v) { A.shutter = fmaxf((float)atof(v), 0.0f); });
     opt("--time", "T", "show the Scene at time T seconds, whatever the frame number", [&](const char* v) { A.time = (float)atof(v); });
     opt("--out", "PATH", "output by extension: .png or .ppm display frames, .exr or .pfm linear HDR (radiance x exposure); %04d is the frame number", [&](const char* v) { A.out = v; });
     opt("--pipe", "\"CMD\"", "send raw rgb24 display frames to the stdin of CMD instead of a file (CMD must know the size)", [&](const char* v) { A.pipe = v; });
@@ -426,7 +429,7 @@ int run(int argc, char** argv) {
   if (!A.maskMat.empty()) A.lights = "none";   // a material mask: no lights, only the emitter
   if (A.denoiser != "oidn" && A.denoiser != "atrous" && A.denoiser != "none") { fprintf(stderr, "unknown --denoiser %s (atrous, oidn, none)\n", A.denoiser.c_str()); return 2; }
   if (!okPattern(A.out) || !okPattern(A.hdr) || !okPattern(A.nrm)) { fprintf(stderr, "--out, --hdr and --nrm take at most one %%04d\n"); return 2; }
-  const float FPS = S::fps, shutter = [] { if constexpr (has_shutter<S>::value) return (float)S::shutter; else return 0.5f / S::fps; }();
+  const float FPS = S::fps, shutter = A.shutter >= 0 ? A.shutter : [] { if constexpr (has_shutter<S>::value) return (float)S::shutter; else return 0.5f / S::fps; }();
   const bool denoise = A.denoiser != "none";
 
   auto T0 = std::chrono::steady_clock::now();
