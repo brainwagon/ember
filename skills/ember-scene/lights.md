@@ -65,6 +65,15 @@ sun a 0.75 albedo floor nearly clips: use albedo 0.5 to 0.6 for
 light things and `--exposure 0.9` (`teapot.cu`).  The Cornell
 quad light is 18.4 15.6 8 with exposure 1.7.
 
+A `dirLight` of half angle `h` and radiance `L` gives a surface
+facing it the irradiance `E = L 2 pi (1 - cos h)`; choose `E`, then
+`L` (sunlit concrete of albedo 0.28 sits on Zone VII at `E` 5,
+exposure 1: `ember-zones`).  Nothing draws its disc: a camera,
+mirror or glass ray looking at the sun sees the Environment, so a
+glass dome or chrome shows no glint until the `environment` hook
+returns the disc when `countEmit` (below), with a faint aureole a
+few degrees wide so a small glint reads.
+
 Lights are picked in proportion to power (luminance x area x
 `weight`; a `dirLight`, luminance x its disc's solid angle, on the
 same scale: the irradiance it gives), mixed with the near-light grid;

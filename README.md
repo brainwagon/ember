@@ -51,8 +51,9 @@ The Scene interface: `include/ember/run.h` (host side) and
 ## Skills for Claude Code
 
 `skills/` teaches an agent to use Ember: `ember-scene` (write a
-Scene), `ember-render` (build, render, view, disk) and
-`ember-diagnose` (a render that looks wrong).  Install them with
+Scene), `ember-render` (build, render, view, disk), `ember-diagnose`
+(a render that looks wrong) and `ember-zones` (lighting and exposure
+judged with the Zone System).  Install them with
 
     skills/install.sh
 

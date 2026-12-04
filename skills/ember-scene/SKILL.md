@@ -12,7 +12,8 @@ terms of `GLOSSARY.md`: Scene, Scene parameters, Environment,
 Environment map, Pattern, Light group, Haze, Modelling toolkit.
 
 To render the Scene, read `ember-render`.  When a render looks
-wrong, read `ember-diagnose`.
+wrong, read `ember-diagnose`; when it is lit wrong (washed out,
+flat, too dark), `ember-zones`.
 
 ## Start from an Example
 

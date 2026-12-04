@@ -7,7 +7,8 @@ description: Diagnose an Ember render that looks wrong. Use for noisy or grainy 
 
 Ember is the CUDA path tracer at `/home/markv/ember`.  This skill is
 for a render that is wrong; to write a Scene read `ember-scene`, to
-render read `ember-render`.  Worked stories: `stories.md` (the rail
+render read `ember-render`; for one that is correct but lit wrong
+(overexposed, flat, overcast), `ember-zones`.  Worked stories: `stories.md` (the rail
 blowout; the thin-glass double count).
 
 The method is **bisect**: shrink the picture until one cause is left.

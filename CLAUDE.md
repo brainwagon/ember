@@ -5,8 +5,9 @@ and `include/ember/kernel.cuh` (device hooks).
 
 ## Skills
 
-`skills/ember-scene`, `ember-render` and `ember-diagnose` teach an
-agent to write, render and debug a Scene; `skills/install.sh` links
+`skills/ember-scene`, `ember-render`, `ember-diagnose` and
+`ember-zones` teach an agent to write, render, debug and light a
+Scene; `skills/install.sh` links
 them into `~/.claude/skills/` (run it after a fresh clone).  When
 Ember's interface, options, limits or measured speeds change, update
 the skills and run `skills/check.sh`: a skill that says something
