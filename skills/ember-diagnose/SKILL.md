@@ -197,7 +197,7 @@ process with overlapped frames, a distance-culled stack) were within
 static parts into `m.stat`); `BVH: traversal needs a stack of N`;
 `instance of unknown prototype "x"`; `instances(t) and instances(t +
 shutter) placed N and M parts`; `no material x`; `too many textures`
-(16); `cannot read texture x`; `more than 16 quad lights`; `more than
+(32); `cannot read texture x`; `more than 16 quad lights`; `more than
 4 hazed lights`; `this build has no OIDN support`; `unknown option`;
 `--out needs %04d to write more than one frame`.  Two warnings let
 the run go on: `haze on light N: not a spot light, ignored`, and the

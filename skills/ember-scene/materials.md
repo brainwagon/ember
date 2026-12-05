@@ -68,7 +68,7 @@ sees.
 
 ## Image textures
 
-`m.image(name, "a.png")` loads a texture (at most 16 files; `.png`,
+`m.image(name, "a.png")` loads a texture (at most 32 files; `.png`,
 `.jpg` (8-bit sRGB) and binary `.ppm`) and makes the `P_IMAGE`
 material: `m.image(name, file, type = M_DIFFUSE, rough = 0.5, scale
 = 1)`.  `scale` multiplies the colour (below 1 keeps painted whites

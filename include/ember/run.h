@@ -462,7 +462,7 @@ int run(int argc, char** argv) {
   // ---- image textures (.png, .jpg, binary .ppm), packed into one device buffer
   {
     std::vector<uchar4> tex;
-    if (model.texFiles.size() > 16) { fprintf(stderr, "too many textures\n"); return 1; }
+    if (model.texFiles.size() > (size_t)MAX_TEX) { fprintf(stderr, "too many textures: %d (at most %d)\n", (int)model.texFiles.size(), MAX_TEX); return 1; }
     for (size_t k = 0; k < model.texFiles.size(); k++) {
       int tw, th; std::vector<unsigned char> px;
       if (!loadTexture(model.texFiles[k], tw, th, px)) { fprintf(stderr, "cannot read texture %s (.png, .jpg or a binary .ppm)\n", model.texFiles[k].c_str()); return 1; }

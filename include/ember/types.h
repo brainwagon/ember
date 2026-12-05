@@ -90,6 +90,9 @@ struct alignas(16) LightAlias { float q; int alias; float pdf; int pad; };
 struct Haze { int light; float sigma, reach; };
 constexpr int MAX_HAZE = 4;
 constexpr int MAX_QUAD = 16;
+// image textures a scene may load (Model::texFiles).  The limit sizes Params' per-texture table (12 bytes each, in
+// constant memory); the texels live in one device buffer whatever the count, so it costs no VRAM of its own.
+constexpr int MAX_TEX = 32;
 
 // The Environment map (Model::envMap): an equirectangular image of radiance, as float rgb, with a 2D CDF to
 // sample it by luminance x sin(theta).  Orientation (y up): the middle of the image looks along -z, u grows
@@ -120,7 +123,7 @@ struct Params {
   alignas(16) float scene[16];   // the Scene's parameters: a block the Scene defines, read with sceneParams<Scene>()
   // image textures (P_IMAGE materials: Mat.p0 = texture index): sRGB texels, row 0 at the top.
   // A Scene's Patterns may read them too (a mask atlas, say)
-  const uchar4* texData; int nTex; int texOff[16], texW[16], texH[16];
+  const uchar4* texData; int nTex; int texOff[MAX_TEX], texW[MAX_TEX], texH[MAX_TEX];
   int nHaze; Haze haze[MAX_HAZE];   // the hazed spot lights this frame (Frame::haze in run.h)
   int nQuad; int quad[MAX_QUAD];    // the L_QUAD lights, by index in `lights`: they are not geometry, so rays test them here
   int nFace;                        // sphere lights (on) with a visible face: MIS has something a scattered ray can hit

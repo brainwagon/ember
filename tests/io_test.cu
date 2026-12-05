@@ -27,6 +27,26 @@ struct TexScene {
   Camera camera(float) { return Camera{v3(0, 0, 2.6f), v3(0, 0, 0), 40, 0, 2.6f}; }
   void frame(float, ember::Frame& f) { f.lights[0] = ember::sphereLight(v3(1.5f, 1.5f, 3), 0.2f, v3(60.0f)); }
 };
+// MAX_TEX textures: g_ntex solid-colour files are loaded (red, the last green) and the quad shows the last one,
+// so the highest texture slot is read on the GPU
+static int g_ntex = 0;
+struct ManyTexScene : TexScene {
+  void build(Model& m) {
+    int last = 0;
+    for (int k = 0; k < g_ntex; k++) last = m.texture("out/solid" + std::to_string(k) + ".ppm");
+    int mat = m.add("tex", M_DIFFUSE, v3(1), 0.5f, P_IMAGE, v3(0), v3(0), (float)last);
+    m.mats[mat].p4 = 1.0f;
+    TriH a{{v3(-1, -1, 0), v3(1, -1, 0), v3(1, 1, 0)}, {v3(0, 0, 1), v3(0, 0, 1), v3(0, 0, 1)}, {0, 0, 1, 0, 1, 1}, mat};
+    TriH b{{v3(-1, -1, 0), v3(1, 1, 0), v3(-1, 1, 0)}, {v3(0, 0, 1), v3(0, 0, 1), v3(0, 0, 1)}, {0, 0, 1, 1, 0, 1}, mat};
+    m.stat.t.push_back(a); m.stat.t.push_back(b);
+    m.light({"lamp"});
+  }
+};
+static int renderMany(const std::vector<std::string>& a) {
+  std::vector<char*> v; static char prog[] = "io_test"; v.push_back(prog);
+  for (auto& s : a) v.push_back(const_cast<char*>(s.c_str()));
+  return ember::run<ManyTexScene>((int)v.size(), v.data());
+}
 static int render(const std::vector<std::string>& a) {
   std::vector<char*> v; static char prog[] = "io_test"; v.push_back(prog);
   for (auto& s : a) v.push_back(const_cast<char*>(s.c_str()));
@@ -168,6 +188,22 @@ static void renderChecks() {
     CHECK(mean > 0.05, "the frame is not black (mean linear value %.3f)", mean);
     free(rgba);
   }
+  // the texture limit: MAX_TEX textures load and the last slot reads back; one more is refused
+  for (int k = 0; k <= MAX_TEX; k++) {
+    FILE* f = fopen(("out/solid" + std::to_string(k) + ".ppm").c_str(), "wb"); fprintf(f, "P6\n2 2\n255\n");
+    unsigned char c[3] = {(unsigned char)(k == MAX_TEX - 1 ? 0 : 230), (unsigned char)(k == MAX_TEX - 1 ? 230 : 0), 0};
+    for (int i = 0; i < 4; i++) fwrite(c, 1, 3, f);
+    fclose(f);
+  }
+  g_ntex = MAX_TEX;
+  rc = renderMany(args({"--out", "out/many.png"}));
+  unsigned char* dm = stbi_load("out/many.png", &pw, &ph, &pn, 3);
+  const unsigned char* mc = dm ? dm + (32 * 96 + 48) * 3 : nullptr;
+  CHECK(rc == 0 && mc && mc[1] > 2 * mc[0] + 20, "%d textures load and the last one shows on the quad (centre rgb %d %d %d)", MAX_TEX,
+        mc ? mc[0] : -1, mc ? mc[1] : -1, mc ? mc[2] : -1);
+  stbi_image_free(dm);
+  g_ntex = MAX_TEX + 1;
+  CHECK(renderMany(args({"--out", "out/many2.png"})) != 0, "%d textures are refused", MAX_TEX + 1);
   float* nrgba = nullptr; int nw, nh; er = LoadEXR(&nrgba, &nw, &nh, "out/n.exr", &err);
   CHECK(er == TINYEXR_SUCCESS && nw == 96 && fabsf(nrgba[(32 * 96 + 48) * 4 + 2] - 1.0f) < 1e-3f, "n.exr: the normal at the centre of the quad is +z");
   free(nrgba);

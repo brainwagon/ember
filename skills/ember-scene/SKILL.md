@@ -172,7 +172,7 @@ each axle on it.
 - BVH stack: 64 for a prototype's tree, 64 for the instance tree.
   The host prints `stack N` in the `BVH:` line and refuses to render
   past the limit; the film (1.2 M triangles) needs 49.
-- Textures 16; quad lights 16; Haze on at most 4 spot lights; Scene
+- Textures 32 (`MAX_TEX`); quad lights 16; Haze on at most 4 spot lights; Scene
   parameters 64 bytes; a BVH leaf holds 16 triangles.
 - Near-light grid: only lights declared `near = true` are in it.  It
   is built once from their positions in the first frame that is
